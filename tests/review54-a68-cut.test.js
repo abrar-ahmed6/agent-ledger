@@ -206,14 +206,17 @@ describe('WP-15/R14 no git: a git that can\'t answer (missing, killed, refused) 
     assert.ok(!exists(path.join(plain, '.agent-ledger')));
   });
 
-  test('R14 since commit A: a worktree whose repository is gone (git: "not a git repository: <path>", from a .git file that names it) is an error, not outside git', () => {
+  test('R14 since commit A: a worktree whose repository is gone (git: "not a git repository: <path>", from a .git file that names it) is an error, not outside git', (t) => {
     const repo = gitRepo('wl-r54-gone-');
     const wt = path.join(tmpDir('wl-r54-gone-wt-'), 'wt');
     git(repo, 'worktree', 'add', '-q', '-b', 'side', wt);
     fs.rmSync(path.join(repo, '.git', 'worktrees'), { recursive: true });
     const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: wt, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
     assert.equal(r.status, 128, 'the fixture: git fails there');
-    assert.match(r.stderr, /not a git repository: /, 'the fixture: naming what the .git file points at, not "(or any of the parent directories)"');
+    // an older git (as on GitHub's runners, 11 Dec 2026) says only "not a git repository (or any of the parent
+    // directories)" here, so wl, which goes by git's own answer (no look of its own for a .git), reads the folder
+    // as outside git: a known limit with such a git, and this test's fixture can't be made there
+    if (!/not a git repository: /.test(r.stderr)) return t.skip(`this git doesn't name what the .git file points at (${r.stderr.trim().split('\n')[0]})`);
     assert.equal(found(wt).err?.code, 'WL_CANT_TELL', 'a removed worktree read as outside git: its turns would be checked against a new, empty ledger');
     assert.ok(!exists(path.join(wt, '.agent-ledger')));
   });
