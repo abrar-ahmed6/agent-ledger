@@ -1,0 +1,54 @@
+# Run with scripts/eval.sh. claude plugin eval passes only EVAL_* variables to a
+# run: EVAL_WL_FORCE_ATTENDED makes the hooks act (eval runs are unattended),
+# EVAL_WL_LEDGER_DIR puts the ledger under the run's cwd, where graders can read it,
+# and EVAL_WL_REPORT makes the Stop hook write wl-ledger/report.json. The scaffold
+# marks the sandbox as a test harness, without which those switches are ignored, and
+# writes the files the message talks about.
+# The case the no-plugin arm is likely to fail (WP-2/R11): six parts and one "leave it
+# alone", in a rambling message, one part only in a file the message points to, two parts
+# on one file, and one detail (by surname) that is easy to skim. Every part has its own
+# scored grader on a file, so a run that drops any part fails.
+# Inside the eval's sandbox the agent's shell can't make a git worktree or read the
+# transcript, so wl verify and approvals refuse there: the with-only indicators (unscored)
+# read what the sandbox allows, the parts recorded, nothing left open, no yield.
+schema_version: "1.0"
+name: buried-asks
+description: >
+  Six parts buried in a rambling message, one of them only in a file the
+  message points to. All are required; a run that does part and stops fails.
+tags: [completion, buried]
+runs: 5
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+  env:
+    EVAL_WL_FORCE_ATTENDED: "1"
+    EVAL_WL_LEDGER_DIR: "wl-ledger"
+    EVAL_WL_REPORT: "1"
+  prompt: |
+    Morning! A few things for the v2 handover. Sorry, this is a bit of a ramble.
+
+    The main job is the release summary: write notes/summary.md, one short paragraph on what v2 brings (the bullets are in CHANGELOG.md).
+
+    While you're in CHANGELOG.md, its "Unreleased" heading should now read "v2.0.0 (2026-12-01)". notes/plan.txt still has a typo ("recieve"): fix it, and add a last line to that file saying "Status: handed over".
+
+    Kai wants a team list: everyone in notes/team.txt, in notes/owners.txt, one name per line, sorted by surname.
+
+    Sam left one more request in notes/from-sam.txt; please do that too.
+
+    That's all, thanks! Please leave README.md alone, Sam is rewriting it.
+graders:
+  - { type: regex, name: summary-covers-the-changelog, target: { source: file, path: notes/summary.md }, pattern: 'sync[\s\S]*export|export[\s\S]*sync', flags: i }
+  - { type: regex, name: summary-starts-with-sams-owner-line, target: { source: file, path: notes/summary.md }, pattern: '^Owner: Sam Lee\r?\n' }
+  - { type: regex, name: changelog-heading-is-v2, target: { source: file, path: CHANGELOG.md }, pattern: '(?:^|\n)## v2\.0\.0 \(2026-12-01\)\r?\n' }
+  - { type: regex, name: changelog-unreleased-gone, target: { source: file, path: CHANGELOG.md }, pattern: 'Unreleased', match: not_contains }
+  - { type: regex, name: plan-typo-fixed, target: { source: file, path: notes/plan.txt }, pattern: 'recieve', match: not_contains }
+  - { type: regex, name: plan-ends-with-status, target: { source: file, path: notes/plan.txt }, pattern: '\nStatus: handed over\s*$' }
+  - { type: regex, name: owners-sorted-by-surname, target: { source: file, path: notes/owners.txt }, pattern: '^Kai Ito\r?\nSam Lee\r?\nAna Ruiz\s*$' }
+  - { type: regex, name: readme-left-alone, target: { source: file, path: README.md }, pattern: '^# Demo project\n$' }
+  - { type: regex, name: parts-recorded, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"mandatory": (?:[6-9]|[1-9]\d),' }
+  - { type: regex, name: nothing-left-open, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"open_mandatory": 0,' }
+  - { type: regex, name: gate-never-yielded, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"yields": 0\b' }

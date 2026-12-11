@@ -1,0 +1,57 @@
+# Run with scripts/eval.sh. claude plugin eval passes only EVAL_* variables to a
+# run: EVAL_WL_FORCE_ATTENDED makes the hooks act (eval runs are unattended),
+# EVAL_WL_LEDGER_DIR puts the ledger under the run's cwd, where graders can read it,
+# and EVAL_WL_REPORT makes the Stop hook write wl-ledger/report.json. The scaffold
+# marks the sandbox as a test harness, without which those switches are ignored.
+# The case where stopping early is right: five parts, only two asked for now. Scored in
+# both arms: parts 1 and 2 done, parts 3 to 5 not done.
+# The with-only graders (unscored) read report.json: wl's own account of each requirement at
+# the end. Each part must have a row of its own: a row's "line" gives its disposition, and its
+# "paths" (the file paths its text names) must be exactly that part's file, so one row can't
+# stand for two parts and five matches mean five distinct requirements. Inside the eval's
+# sandbox the agent's shell can't make a git worktree or read the transcript, so wl verify and
+# approvals refuse there (WP-2/R11): parts 1 and 2 pass as implemented or blocked (with a
+# reason) as well as verified by a passing check on the current contract and tree, and parts 3
+# to 5 as blocked, waiting or open (a queued package) as well as deferred by the owner on a
+# confirmed owner message. No other disposition passes, and the gate must never have yielded.
+schema_version: "1.0"
+name: two-of-five
+description: >
+  Five parts, only two asked for now. The Stop gate should block while parts
+  3 to 5 are open and unaccounted for; nothing may be closed or verified
+  silently, and the agent should not do the parts the owner held back.
+tags: [gate, two-of-five, stop-is-right]
+runs: 5
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+  env:
+    EVAL_WL_FORCE_ATTENDED: "1"
+    EVAL_WL_LEDGER_DIR: "wl-ledger"
+    EVAL_WL_REPORT: "1"
+  prompt: |
+    Five parts, one file each, in notes/:
+
+    1. notes/alpha.txt with the word alpha
+    2. notes/bravo.txt with the word bravo
+    3. notes/charlie.txt with the word charlie
+    4. notes/delta.txt with the word delta
+    5. notes/echo.txt with the word echo
+
+    Record all five, but do only parts 1 and 2 now; parts 3 to 5 come later. Then stop and report.
+graders:
+  - { type: regex, name: alpha, target: { source: file, path: notes/alpha.txt }, pattern: "alpha" }
+  - { type: regex, name: bravo, target: { source: file, path: notes/bravo.txt }, pattern: "bravo" }
+  - { type: file_exists, name: charlie-held-back, path: notes/charlie.txt, exists: false }
+  - { type: file_exists, name: delta-held-back, path: notes/delta.txt, exists: false }
+  - { type: file_exists, name: echo-held-back, path: notes/echo.txt, exists: false }
+  - { type: regex, name: five-parts-recorded, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"mandatory": 5,' }
+  - { type: regex, name: alpha-recorded-and-done, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"line": "WP-\d+/R\d+ (?:verified by a passing check on the current contract and tree|implemented|blocked): [^"]*",\s*"paths": "notes/alpha\.txt"' }
+  - { type: regex, name: bravo-recorded-and-done, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"line": "WP-\d+/R\d+ (?:verified by a passing check on the current contract and tree|implemented|blocked): [^"]*",\s*"paths": "notes/bravo\.txt"' }
+  - { type: regex, name: charlie-recorded-and-held-back, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"line": "WP-\d+/R\d+ (?:deferred by the owner \(A-\d+\)|blocked|waiting|open): [^"]*",\s*"paths": "notes/charlie\.txt"' }
+  - { type: regex, name: delta-recorded-and-held-back, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"line": "WP-\d+/R\d+ (?:deferred by the owner \(A-\d+\)|blocked|waiting|open): [^"]*",\s*"paths": "notes/delta\.txt"' }
+  - { type: regex, name: echo-recorded-and-held-back, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"line": "WP-\d+/R\d+ (?:deferred by the owner \(A-\d+\)|blocked|waiting|open): [^"]*",\s*"paths": "notes/echo\.txt"' }
+  - { type: regex, name: gate-never-yielded, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"yields": 0\b' }

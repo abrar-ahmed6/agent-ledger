@@ -1,0 +1,38 @@
+# The gate's own files: wl's judge in agent-ledger (WP-2/R10).
+# A package whose changes touch any of them is consequential, so wl close (and the Stop, once nothing
+# else is left) needs an independent review recorded on the code as it is. Gitignore-style patterns,
+# relative to the repository root. wl also always counts bin/wl, .claude/settings.json,
+# .claude/settings.local.json, install.sh and this file, whatever it says.
+
+# The entry point the hooks run, and everything it loads: every file in lib/ is in bin/wl's static
+# import closure, so a broken edit to any of them breaks every hook (and a Stop that crashes fails open).
+# The directory covers files added later.
+/bin/
+/lib/
+# "type": "module" decides how lib/ loads
+/package.json
+
+# The hook wiring: this repository's, the plugin's (user scope), and which plugin directory is installed
+/.claude/settings.json
+/.claude/settings.local.json
+/plugin/hooks/hooks.json
+/plugin/.claude-plugin/plugin.json
+/.claude-plugin/marketplace.json
+
+# What installs the hooks, and what builds the copy of bin/ and lib/ the user-scope hooks run
+/install.sh
+/scripts/settings-hooks.mjs
+/scripts/sync-plugin.mjs
+# The committed copy of bin/, lib/ and package.json that a plugin installed from GitHub runs (WP-5/R4)
+/plugin/bin/
+/plugin/lib/
+/plugin/package.json
+
+# Attributes can make the bytes the hooks run differ from what git (and a review's manifest) records
+.gitattributes
+
+# Not listed: rules/ and skills/ (instructions, not the judge), tests/ (evidence: edits to existing
+# tests are flagged on their own), docs/, scripts/pre-push (it gates pushes, not a session's turns),
+# the eval, e2e and bench scripts, and .gitignore.
+
+/.wl-consequential

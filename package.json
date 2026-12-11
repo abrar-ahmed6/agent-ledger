@@ -1,0 +1,18 @@
+{
+  "name": "agent-ledger",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A work ledger for Claude Code: every ask recorded, no turn ended with its work open, and done proven by a check the ledger runs itself.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "wl": "bin/wl"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=60000",
+    "test:local": "WL_TEST_TMP=.test-tmp node --test --test-timeout=60000",
+    "bench": "node scripts/bench-hooks.mjs"
+  }
+}

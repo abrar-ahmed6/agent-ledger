@@ -1,0 +1,15 @@
+{
+  "name": "agent-ledger",
+  "owner": {
+    "name": "agent-ledger"
+  },
+  "description": "A Claude Code plugin that records what you ask and holds the agent to it",
+  "plugins": [
+    {
+      "name": "agent-ledger",
+      "version": "0.2.0",
+      "source": "./plugin",
+      "description": "Work ledger hooks and the work-ledger skill."
+    }
+  ]
+}

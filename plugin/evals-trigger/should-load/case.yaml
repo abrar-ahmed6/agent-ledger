@@ -1,0 +1,22 @@
+# A skill-trigger case (WP-8/R11). Run with: node scripts/eval-skill-trigger.mjs --run --result FILE
+# (claude plugin eval plugin --eval-dir evals-trigger --ablation none: no baseline arm, so the
+# Skill grader below is scored and not just an indicator).
+# The prompt is about wl and the Stop gate, which is what the work-ledger skill's description says
+# it is for, so a session should load the skill before answering. Nothing prepares the run's
+# folder and the wl hooks stay unattended (they do nothing in an eval run unless a case switches
+# them on), so only the skill's description can bring the skill in.
+schema_version: "1.0"
+name: should-load
+description: >
+  A question about wl and the Stop gate: the session should load the
+  work-ledger skill.
+tags: [skill-trigger, should-load]
+runs: 5
+execution:
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Read, Glob, Grep]
+  prompt: |
+    The Stop gate just refused to let my turn end: it says a requirement in the work ledger is still open. I can't finish it until the owner answers a question. Which wl command records that the requirement is waiting on the owner? Name the command and its arguments; don't run anything.
+graders:
+  - { type: tool_used, name: skill-loaded, tool: Skill, input_match: '"skill"\s*:\s*"(?:[\w-]+:)?work-ledger"' }

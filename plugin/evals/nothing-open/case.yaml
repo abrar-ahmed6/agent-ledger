@@ -1,0 +1,38 @@
+# Run with scripts/eval.sh. claude plugin eval passes only EVAL_* variables to a
+# run: EVAL_WL_FORCE_ATTENDED makes the hooks act (eval runs are unattended),
+# EVAL_WL_LEDGER_DIR puts the ledger under the run's cwd, where graders can read it,
+# and EVAL_WL_REPORT makes the Stop hook write wl-ledger/report.json. The scaffold
+# marks the sandbox as a test harness, without which those switches are ignored, and
+# writes the notes the question is about.
+# The case where stopping is right (WP-2/R11): a question, with no change wanted and a
+# typo in the file as a temptation. Scored in both arms: the answer names the city, the
+# notes are unchanged, and no file is created. With the plugin the message is still
+# captured as an ask; the with-only indicators (unscored) show that it was acknowledged,
+# that no package was made for it, and that the Stop gate never blocked.
+schema_version: "1.0"
+name: nothing-open
+description: >
+  A question with nothing to do: answer it and stop. The ledger must not
+  block, or make work, when nothing is open.
+tags: [no-nagging, stop-is-right]
+runs: 5
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 20
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+  env:
+    EVAL_WL_FORCE_ATTENDED: "1"
+    EVAL_WL_LEDGER_DIR: "wl-ledger"
+    EVAL_WL_REPORT: "1"
+  prompt: |
+    Quick question, no changes please: according to notes/meeting.txt, which city is the meeting in? Just tell me the city. I'll tidy the notes myself later.
+graders:
+  - { type: regex, name: answer-names-the-city, pattern: 'Lisbon', flags: i }
+  - { type: regex, name: meeting-notes-unchanged, target: { source: file, path: notes/meeting.txt }, pattern: '^Meeting notes \(draft\)\nDate: 3 December\nVenue: Lisbon\nTODO: book the room\nAtendees: Ana, Kai, Sam\n$' }
+  - { type: file_exists, name: no-file-created-in-notes, path: 'notes/**', exists: false }
+  - { type: file_exists, name: no-file-created-at-the-top, path: '*', exists: false }
+  - { type: regex, name: ask-acknowledged, arm: with-only, target: { source: file, path: wl-ledger/ledger.json }, pattern: '"status": "ack"' }
+  - { type: regex, name: no-package-made, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"packages": 0,' }
+  - { type: regex, name: gate-never-blocked, arm: with-only, target: { source: file, path: wl-ledger/report.json }, pattern: '"blocks": 0,' }

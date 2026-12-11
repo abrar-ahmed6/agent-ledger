@@ -1,0 +1,14 @@
+node_modules/
+.DS_Store
+*.tmp
+# a ledger outside git (in a git repository wl keeps it inside .git)
+.agent-ledger/
+# what claude plugin eval writes for the cases in plugin/evals, by default
+plugin/evals/results/
+# what scripts/eval.sh keeps of each eval run, outside plugin/
+eval-results/
+# npm run test:local keeps its temp folders here
+.test-tmp/
+# per-user Claude Code settings, and the worktrees Claude Code makes for subagents
+.claude/settings.local.json
+.claude/worktrees/

@@ -1,0 +1,8 @@
+# Codex's optional metadata for this skill. Fields as named under "Optional metadata" at
+# https://learn.chatgpt.com/docs/build-skills (read 2 December 2026).
+interface:
+  display_name: "Work ledger (wl)"
+  short_description: "Sort the owner's asks, track requirements, verify with --run, hand off and close"
+  default_prompt: "Use $work-ledger to sort my asks into requirements, verify each with wl verify --run, and close the package."
+policy:
+  allow_implicit_invocation: true

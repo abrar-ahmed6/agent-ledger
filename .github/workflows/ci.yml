@@ -1,0 +1,24 @@
+# Runs the test suite on Linux for every push and pull request.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # the tests make scratch git repositories, and some commit in them
+      - name: a git identity for the tests
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+      - name: the plugin's copies match their sources
+        run: node scripts/sync-plugin.mjs --check
+      - name: tests
+        run: npm test

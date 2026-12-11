@@ -1,0 +1,23 @@
+# A skill-trigger case (WP-8/R11). Run with: node scripts/eval-skill-trigger.mjs --run --result FILE
+# (claude plugin eval plugin --eval-dir evals-trigger --ablation none: no baseline arm, so the
+# grader below is scored, and an arm without the plugin can't pass it for free).
+# A near miss: the prompt says "ledger", but means bookkeeping. It has nothing to do with the
+# tool the plugin brings or with the end of a turn, so a session should answer without loading
+# the plugin's own guide. The grader passes only when no such load happened (at least 0, at
+# most 0 calls). Nothing prepares the run's folder and the plugin's hooks stay unattended, as in
+# the other case.
+schema_version: "1.0"
+name: should-not-load
+description: >
+  A bookkeeping question that only shares the word "ledger": the session
+  should answer it without loading the work-ledger skill.
+tags: [skill-trigger, should-not-load]
+runs: 5
+execution:
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Read, Glob, Grep]
+  prompt: |
+    In double-entry bookkeeping, what is a general ledger, and how does it differ from a journal? Two or three sentences, please.
+graders:
+  - { type: tool_used, name: skill-not-loaded, tool: Skill, input_match: '"skill"\s*:\s*"(?:[\w-]+:)?work-ledger"', min: 0, max: 0 }

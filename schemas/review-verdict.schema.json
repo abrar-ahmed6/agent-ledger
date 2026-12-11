@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "wl review verdict",
+  "description": "An independent reviewer's verdict on a wl review brief (wl render --review WP-n). Produce it with `codex exec --output-schema schemas/review-verdict.schema.json` or `claude -p --json-schema` (given this schema), save it as a file, then record it: wl verify WP-n --how independent --by \"<reviewer>\" --what \"<findings, resolved>\" --verdict-file verdict.json. wl checks the file itself (lib/verdict.js); keep the two in step.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "tree", "findings"],
+  "properties": {
+    "verdict": {
+      "description": "Yes: the change does what the owner asked. No: it does not.",
+      "type": "string",
+      "enum": ["Yes", "No"]
+    },
+    "tree": {
+      "description": "The snapshot reviewed, as the brief names it: the tree id (or its first 12 or more characters), with the +mark the brief gives, if any.",
+      "type": "string"
+    },
+    "findings": {
+      "description": "Every finding; an empty list for none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "line", "summary", "repro"],
+        "properties": {
+          "severity": {
+            "description": "P1: a promise of the ledger is broken, or what the owner asked for is missing or wrong. P2: wrong in a case that matters, with a workaround. P3: minor.",
+            "type": "string",
+            "enum": ["P1", "P2", "P3"]
+          },
+          "file": { "description": "The file the finding is in, relative to the repository root.", "type": "string" },
+          "line": { "description": "The line in that file, or null where no single line applies.", "type": ["integer", "null"] },
+          "summary": { "description": "What is wrong, citing a requirement (R1) or an ask (A-1).", "type": "string" },
+          "repro": { "description": "A command that fails because of it, or the steps that show it; an empty string where there is none.", "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// wl: the work ledger CLI and hook entry point. See `wl help`.
+import { main } from '../lib/cli.js';
+
+process.exitCode = await main(process.argv.slice(2));

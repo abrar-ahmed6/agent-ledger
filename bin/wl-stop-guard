@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// wl-stop-guard: the Stop hook's command (WP-3/R2). It runs `wl hook stop` (the bin/wl beside it)
+// and hands on what wl answers, byte for byte. When wl itself can't answer (a syntax error after a
+// bad edit to lib/, a missing module, an uncaught exception, a hang, output that is not one JSON
+// object), Claude Code would take the failed hook as non-blocking and end the turn unchecked. The
+// guard holds the turn instead, and says why.
+//
+// It keeps no state (WP-14/R18): no count, no file, no folder. It reads, writes and removes nothing.
+// A-100 (11 Dec) replaces WP-3/R2's limit of three with one hold per turn. Besides wl's answer, the
+// guard goes by one thing only: the host's stop_hook_active, which Claude Code sets on the Stop that
+// follows a block. When wl can't answer:
+// - with stop_hook_active unset, it blocks, saying why the turn was not checked and how to fix wl;
+// - with it set, it lets the turn end, with a message that wl's Stop hook is broken, that it let the
+//   turn end because a Stop hook already blocked once in this turn (the guard, or wl itself), that
+//   this turn's work was not checked, and how to fix wl.
+// So each turn is held once, and the next turn is held again. When wl answers, its answer goes out
+// as it came, with no file touched first. Count files and locks that earlier guards kept (a
+// stop-guard.json and stop-guard.lock in wl's state folder; a stop-guard folder there and in a
+// folder of the temp folder) are never read, and nothing cleans them up.
+//
+// Known limits:
+// - A turn that wl itself already blocked gets no hold from the guard. stop_hook_active can come
+//   from an earlier block in the same turn (wl's own, for open work), so a failure after that block
+//   is let through at once, visibly. The next turn is held again.
+// - The holds end only because Claude Code sets stop_hook_active on the Stop that follows a block
+//   (its documented meaning). A host that never set it would be held at every Stop while wl can't
+//   answer.
+// - L1. The guard's own failure (an exception in it) is handled the same way: it blocks with the
+//   flag unset, and lets the turn end with a message with it set.
+//
+// Built-in modules only, and nothing from lib/: a broken lib/ must not break the guard. The modules
+// are loaded with import(), so the file runs whether or not a package.json above it says "module".
+// It always exits 0, with nothing or one JSON object on stdout.
+
+const LIMIT_MS = 25000; // under the Stop hook's 30 s
+
+let active = false; // the hook's stop_hook_active, once the input is read
+let done = false;
+
+/** Print one answer and end. stderr first, so the hook's log has wl's own words. */
+function answer(stdout, stderr) {
+  if (done) return;
+  done = true;
+  const end = () => process.exit(0);
+  const out = () => { if (stdout && stdout.length) process.stdout.write(stdout, end); else end(); };
+  if (stderr && stderr.length) process.stderr.write(stderr, out); else out();
+}
+
+/** The guard's own failure: block, unless a block came before in this turn (never a loop on its own bug). */
+function guardFailed(err) {
+  const text = `wl-stop-guard itself failed: ${String(err && err.message ? err.message : err).split('\n')[0].slice(0, 300)}`;
+  answer(JSON.stringify(active
+    ? { systemMessage: `wl: the Stop hook is broken (${text}). It let the turn end: a Stop hook already blocked once in this turn. This turn's work was not checked.` }
+    : { decision: 'block', reason: `${text}. This turn was not checked: fix bin/wl-stop-guard or tell the owner that the work ledger is broken.`, systemMessage: `wl: the Stop hook is broken (${text}).` }));
+}
+process.on('uncaughtException', guardFailed);
+
+Promise.all([import('node:fs'), import('node:path'), import('node:child_process')])
+  .then(main).catch(guardFailed);
+
+function main([fs, path, cp]) {
+  let self = process.argv[1];
+  try { self = fs.realpathSync(self); } catch { /* as given */ }
+  const wl = path.join(path.dirname(self), 'wl');
+  const asked = Number(process.env.WL_STOP_GUARD_TIMEOUT_MS); // tests: a shorter limit, never a longer one
+  const limit = asked > 0 && asked < LIMIT_MS ? asked : LIMIT_MS;
+
+  // ---- the hook's input, handed on to wl as it came ----
+  const chunks = [];
+  let started = false;
+  let finished = false;
+  let child = null;
+  const timer = setTimeout(() => finish({ timeout: true }), limit);
+  process.stdin.on('data', (c) => chunks.push(c));
+  process.stdin.on('end', run);
+  process.stdin.on('error', run);
+
+  function run() {
+    if (started || finished) return;
+    started = true;
+    const input = Buffer.concat(chunks);
+    try { active = JSON.parse(input.toString('utf8'))?.stop_hook_active === true; } catch { /* no flag: a hold */ }
+    const out = [];
+    const err = [];
+    const result = (code, signal) => ({ code, signal, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
+    child = cp.spawn(process.execPath, [wl, 'hook', 'stop'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    child.on('error', (error) => finish({ error, ...result(null, null) }));
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    child.on('close', (code, signal) => finish(result(code, signal)));
+    // wl has ended but something it started still holds its pipes: don't wait for that
+    child.on('exit', (code, signal) => setTimeout(() => finish(result(code, signal)), 1000));
+    child.stdin.on('error', () => { /* wl ended before it read its input */ });
+    child.stdin.end(input);
+  }
+
+  function finish(r) {
+    if (finished) return undefined;
+    finished = true;
+    clearTimeout(timer);
+    if (r.timeout && child) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    const stdout = r.stdout ?? Buffer.alloc(0);
+    const stderr = r.stderr ?? Buffer.alloc(0);
+    const printed = stdout.toString('utf8').trim();
+    let object = printed === '';
+    if (!object) { try { const o = JSON.parse(printed); object = !!o && typeof o === 'object' && !Array.isArray(o); } catch { /* not JSON */ } }
+    const ran = !r.timeout && !r.error && r.code === 0;
+
+    if (ran && object) return answer(stdout, stderr); // wl answered: its answer, unchanged
+
+    const line = (s) => s.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+    const lines = (ran ? printed : stderr.toString('utf8')).split('\n').map(line).filter(Boolean);
+    const named = ran ? undefined : lines.find((l) => /^[A-Za-z]*Error\b/.test(l)); // "SyntaxError: …", under the line that says where
+    const detail = [lines[0], named].filter((l, i, a) => l && a.indexOf(l) === i).join(' · ');
+    const what = r.timeout ? `did not finish in ${limit / 1000} s`
+      : r.error ? `could not be started (${line(String(r.error.message))})`
+        : r.signal ? `was ended by ${r.signal}`
+          : !ran ? `exited with code ${r.code}`
+            : 'printed something that is not a JSON object';
+    const broken = `bin/wl ${what}${detail ? `: ${detail}` : ''}`;
+    const fix = `\`node "${wl}" help\` shows the error`;
+
+    // wl can't answer: one hold per turn. stop_hook_active says a block came before in this turn,
+    // the guard's own or wl's (the known limit above)
+    if (active) {
+      return answer(JSON.stringify({
+        systemMessage: `wl: the Stop hook is broken (${broken}). wl-stop-guard let the turn end: a Stop hook already blocked once in this turn. This turn's work was not checked. Fix wl: ${fix}.`,
+      }), stderr);
+    }
+    return answer(JSON.stringify({
+      decision: 'block',
+      reason: `wl's Stop hook could not run, so this turn was not checked: ${broken}. Fix wl (${fix}) or tell the owner that the work ledger is broken. Don't end the turn as if it had been checked.`,
+      systemMessage: `wl: the Stop hook is broken (${broken}).`,
+    }), stderr);
+  }
+}
