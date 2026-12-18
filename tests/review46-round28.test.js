@@ -24,7 +24,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir } from './helpers.js';
+import { git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, onShortBudget } from './helpers.js';
 import { confirmFormat, ledgerPaths, readLatest, readLedger, readMetrics, resolveLedgerDir, revPath, update, LEDGER_VERSION } from '../lib/store.js';
 
 const S = '46464646-dddd-4ddd-8ddd-000000000046';
@@ -237,7 +237,7 @@ describe('WP-14/R10 (a): the reader\'s remembered answer is kept by a commit in 
     const raw = fs.readFileSync(p.file, 'utf8');
     fs.rmSync(p.file);
     const snap = readLatest(p); // remembered: resolved from the newest revision file, N
-    assert.deepEqual([snap.restored, snap.L.rev, snap.L.version], [true, rev, LEDGER_VERSION], 'the fixture: the reader resolves revision N from backups/');
+    assert.deepEqual([snap.restored, snap.L.rev, snap.L.version], [true, rev, LEDGER_VERSION - 1], 'the fixture: the reader resolves revision N from backups/');
     confirmFormat(p); // and the answer stands while nothing changed
     fs.writeFileSync(revPath(p, rev + 2), stamped(raw, NEXT, rev + 2));
     assert.ok(!fs.existsSync(revPath(p, rev + 1)), 'the fixture: no revision N+1');
@@ -361,7 +361,7 @@ describe('WP-14/R10 (b): when lock recovery\'s full read fails, the look at the 
       const r = recovery({ outcome, eio: true });
       if (outcome === 'acquired') assert.equal(r.err.code, 'EIO', r.err.message);
       assert.ok(r.failed > 0, 'the fixture: the full read failed with EIO');
-      assert.equal(headerOf(r.p.file)?.version, LEDGER_VERSION);
+      assert.equal(headerOf(r.p.file)?.version, LEDGER_VERSION - 1);
       assert.equal(r.before, null);
       assert.match(r.after ?? '', /\[lock\] broke a stale lock \(no holder recorded; holder unknown\)/);
       assert.equal((r.after.match(/\[lock\]/g) ?? []).length, 1, r.after);
@@ -378,7 +378,6 @@ describe('WP-14/R10 (b): when lock recovery\'s full read fails, the look at the 
  */
 async function busyStopTimedOnYieldsRead(h, during) {
   const free = holdLedgerLock(h.p.dir);
-  const hang = { env: { WL_HOOK_BUDGET_MS: '1500', WL_FORCE_ATTENDED: '', CLAUDE_CODE_SESSION_ATTENDED: '1' } };
   const yields = path.join(h.p.dir, 'holds', 'yields.json');
   fs.mkdirSync(path.dirname(yields), { recursive: true, mode: 0o700 });
   assert.equal(spawnSync('mkfifo', [yields]).status, 0, 'the fixture: mkfifo');
@@ -388,7 +387,7 @@ async function busyStopTimedOnYieldsRead(h, during) {
   let last = null;
   try {
     for (let i = 0; i < 10 && !fs.existsSync(landed); i++) {
-      last = h.hook('stop', { hook_event_name: 'Stop', stop_hook_active: i > 0 }, hang);
+      last = onShortBudget((busy) => h.hook('stop', { hook_event_name: 'Stop', stop_hook_active: i > 0 }, { env: { ...busy, WL_FORCE_ATTENDED: '', CLAUDE_CODE_SESSION_ATTENDED: '1' } }));
       assert.equal(last.code, 0, last.stderr);
       if (i === 0) assert.match(JSON.parse(last.stdout).reason, /ledger busy/, 'the fixture: the first Stop is held as busy');
     }

@@ -517,8 +517,12 @@ function openLine(s, open, max) {
   return open > max ? -1 : open;
 }
 
+/** The mark between the kept beginning and end of a long output. */
+const cutMark = (n) => `\n[... ${n} bytes cut from the middle ...]\n`;
+
 /**
- * The last `keep` bytes of `file`, masked as a whole; or a note saying why no tail is kept.
+ * `keep` bytes of `file`, masked as a whole: all of it, or its beginning (a quarter) and its end
+ * with a mark between them saying how many masked bytes were cut. Or a note saying why none is kept.
  * `maskText` and `cutText` stand in for mask() and maskCut() in tests of the RangeError catch.
  */
 export function maskedTail(file, { keep = TAIL_BYTES, chunk = MASK_CHUNK, carryMax = MASK_CARRY, lineMax = MASK_LINE, max = MASK_MAX, maskText = mask, cutText = maskCut } = {}) {
@@ -530,6 +534,8 @@ export function maskedTail(file, { keep = TAIL_BYTES, chunk = MASK_CHUNK, carryM
     const buf = Buffer.alloc(Math.max(1, Math.min(chunk, size)));
     const room = Math.min(keep, 1e8) + 8; // characters: each is at least one byte
     let out = '';
+    let head = ''; // the first characters of the masked output, kept while `out` is cut back
+    let total = 0; // bytes of the masked output
     let carry = '';
     let atStart = true;
     let line = 0; // characters of the output since its last \n
@@ -544,7 +550,10 @@ export function maskedTail(file, { keep = TAIL_BYTES, chunk = MASK_CHUNK, carryM
       let cut;
       try {
         cut = end ? text.length : cutText(text, { atStart });
-        out += maskText(text.slice(0, cut), Infinity, { atStart }); // rule 2 only at the output's start (R21)
+        const piece = maskText(text.slice(0, cut), Infinity, { atStart }); // rule 2 only at the output's start (R21)
+        out += piece;
+        total += Buffer.byteLength(piece);
+        if (head.length < room) head = out.slice(0, room);
       } catch (e) {
         if (!(e instanceof RangeError)) throw e;
         return `[no tail kept: masking ${text.length} characters of the output failed (${mask(e.message, 120)})]`;
@@ -555,8 +564,20 @@ export function maskedTail(file, { keep = TAIL_BYTES, chunk = MASK_CHUNK, carryM
       if (end) break;
       if (carry.length > carryMax) return `[no tail kept: ${carry.length} characters of the output could not be split for masking (a quoted value or a key block left open, or a word without a break)]`;
     }
-    const b = Buffer.from(out, 'utf8');
-    return b.length > keep ? b.subarray(b.length - keep).toString('utf8') : out;
+    if (total <= keep) return out;
+    const avail = Math.max(0, keep - Buffer.byteLength(cutMark(total)));
+    const front = Math.floor(avail / 4);
+    const back = avail - front;
+    // cut on character boundaries (a continuation byte is 10xxxxxx), so nothing decodes to U+FFFD
+    const hb = Buffer.from(head, 'utf8');
+    let hEnd = Math.min(front, hb.length);
+    while (hEnd > 0 && hEnd < hb.length && (hb[hEnd] & 0xC0) === 0x80) hEnd--;
+    const h = hb.subarray(0, hEnd);
+    const t = Buffer.from(out, 'utf8');
+    let eStart = Math.max(0, t.length - back);
+    while (eStart < t.length && (t[eStart] & 0xC0) === 0x80) eStart++;
+    const e = t.subarray(eStart);
+    return h.toString('utf8') + cutMark(total - h.length - e.length) + e.toString('utf8');
   } finally {
     fs.closeSync(fd);
   }
@@ -1703,6 +1724,94 @@ function treeDiff(top, a, b) {
   return out;
 }
 
+const LOCK_FILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Package\.resolved|Podfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|poetry\.lock|uv\.lock|go\.sum)$/;
+const DOC_FILE = /(?:^docs\/|\.(?:md|mdx|txt|rst|adoc)$)/i;
+const DEP_FILE = /(?:^|\/)(?:package\.json|Package\.swift|Podfile|Cargo\.toml|Gemfile|composer\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod)$/;
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+const DEPS_SHOWN = 8;
+
+/** The packages package.json at `p` names in tree `tree`: a Map of name to version; empty where the tree has no such file; null where it can't be parsed. */
+function packagesIn(top, tree, p) {
+  const raw = gitRaw(top, ['cat-file', 'blob', `${tree}:${p}`]);
+  if (raw === null) return new Map();
+  try {
+    const j = JSON.parse(raw.toString('utf8'));
+    return new Map(DEP_FIELDS.flatMap((f) => Object.entries(j?.[f] ?? {}).map(([k, v]) => [k, String(v)])));
+  } catch { return null; }
+}
+
+/** What a dependency file's change did: a package.json's packages added, removed and moved to another version (null when only other fields changed); any other file, that it changed. */
+function depsChange(top, a, b, d) {
+  if (!/(?:^|\/)package\.json$/.test(d.path)) return { file: d.path };
+  const [x, y] = [packagesIn(top, a, d.from ?? d.path), packagesIn(top, b, d.path)];
+  if (!x || !y) return { file: d.path };
+  const added = [...y.keys()].filter((k) => !x.has(k));
+  const removed = [...x.keys()].filter((k) => !y.has(k));
+  const moved = [...y.keys()].filter((k) => x.has(k) && x.get(k) !== y.get(k));
+  return added.length || removed.length || moved.length ? { file: d.path, added, removed, moved } : null;
+}
+
+/**
+ * How big the change from tree `a` to tree `b` is: lines added and deleted in code, tests (isTestPath) and
+ * docs, files new and deleted, and what it did to dependencies; null when git can't say. Lock files and
+ * binary files are counted as files, never as lines, and a file that changed exactly as another did (a
+ * committed copy) is counted once, so a generated copy doesn't double the size.
+ */
+function changeSize(top, a, b) {
+  const size = { code: [0, 0], tests: [0, 0], docs: [0, 0], added: 0, deleted: 0, copies: 0, locks: 0, binary: 0, deps: [] };
+  if (a === b) return size;
+  const [raw, num] = [['--raw', '--no-abbrev'], ['--numstat']].map((how) => gitRaw(top, ['diff-tree', '-r', '-z', '-M', ...how, a, b])?.toString('utf8').split('\0'));
+  if (!raw || !num) return null;
+  const lines = new Map();
+  for (let i = 0; i < num.length; i++) {
+    const m = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(num[i]);
+    if (!m) continue;
+    const p = m[3] || num[i += 2]; // a rename: no path here, then its old and its new path
+    lines.set(p, m[1] === '-' ? null : [Number(m[1]), Number(m[2])]);
+  }
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const m = /^:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(raw[i]);
+    if (!m) continue;
+    const from = m[3] === 'R' || m[3] === 'C' ? raw[++i] : undefined;
+    const d = { from, path: raw[++i] };
+    if (m[3] === 'A') size.added++;
+    if (m[3] === 'D') size.deleted++;
+    if (DEP_FILE.test(d.path)) { const c = depsChange(top, a, b, d); if (c) size.deps.push(c); }
+    const n = lines.get(d.path);
+    if (LOCK_FILE.test(d.path)) { size.locks++; continue; }
+    if (!n) { size.binary += n === null ? 1 : 0; continue; }
+    if (!n[0] && !n[1]) continue;
+    const same = `${m[1]} ${m[2]}`;
+    if (seen.has(same)) { size.copies++; continue; }
+    seen.add(same);
+    const into = isTestPath(d.path) ? size.tests : DOC_FILE.test(d.path) ? size.docs : size.code;
+    into[0] += n[0];
+    into[1] += n[1];
+  }
+  return size;
+}
+
+/** changedFiles()'s size as one line, for the close table and the review brief; '' where there is none to show. Shown, never blocking. */
+export function sizeLine(ch, { code = (s) => s } = {}) {
+  const s = ch?.size;
+  if (!s || !ch.files?.length) return '';
+  const sum = [0, 1].map((i) => s.code[i] + s.tests[i] + s.docs[i]);
+  const net = sum[0] - sum[1];
+  const pm = ([x, y]) => `+${x} -${y}`;
+  const parts = ['code', 'tests', 'docs'].filter((k) => s[k][0] || s[k][1]).map((k) => `${k} ${pm(s[k])}`);
+  const files = (n, what) => (n ? `${n} ${what}` : '');
+  const names = (word, list) => (list?.length ? `${word} ${list.slice(0, DEPS_SHOWN).map((k) => code(pathKey(k))).join(', ')}${list.length > DEPS_SHOWN ? ` and ${list.length - DEPS_SHOWN} more` : ''}` : '');
+  const deps = s.deps.map((d) => [names('added', d.added), names('removed', d.removed), names('new version of', d.moved)].filter(Boolean).join(', ') + (d.added ? ` (${code(pathKey(d.file))})` : `${code(pathKey(d.file))} changed`));
+  const left = [files(s.copies, `identical cop${s.copies === 1 ? 'y' : 'ies'}`), files(s.locks, `lock file${s.locks === 1 ? '' : 's'}`), files(s.binary, `binary file${s.binary === 1 ? '' : 's'}`)].filter(Boolean);
+  return [
+    `Size: ${pm(sum)} lines, net ${net < 0 ? '' : '+'}${net}${parts.length ? ` (${parts.join(', ')})` : ''}`,
+    [files(s.added, `new file${s.added === 1 ? '' : 's'}`), files(s.deleted, 'deleted')].filter(Boolean).join(', '),
+    deps.length ? `dependencies: ${deps.join('; ')}` : '',
+    left.length ? `lines not counted: ${left.join(', ')}` : '',
+  ].filter(Boolean).join('; ');
+}
+
 /** Whether a commit in HEAD's history since `ms` (with a minute's margin) changed the list. */
 function listChangedSince(top, ms) {
   if (!Number.isFinite(ms)) return true; // a time that can't be read: wl can't tell, so it counts as changed (WP-15/R11)
@@ -1955,12 +2064,18 @@ export function ignoredBase(cwd) {
  * Where git can't say, `error` says why and the manifest is null. `cache` holds what packages read on
  * the same `current` share.
  */
-export function consequentialState(pkg, current, cache = {}) {
+export function consequentialState(pkg, current, cache = {}, { gitLedger = false } = {}) {
   const flag = !!pkg?.consequential;
   const out = { consequential: flag, flag, paths: [], unknown: null, incomplete: null, optedIn: false, manifest: null, treeChanges: {} };
   // a git checkout: snapshot() gives a tree, or says why it has none (outside git it says neither)
   const top = current?.worktree && (current.tree || current.error) ? current.worktree : null;
-  if (!top) return { ...out, error: 'not a git checkout' };
+  if (!top) {
+    // outside git, a package in a git project's ledger (`gitLedger`: a hook outside git uses its project's,
+    // WP-21/R2) can't be judged: which files it changed is unknown, so it is held for its review, never
+    // "not consequential", base or no base (rounds 49 and 50). One in a ledger outside git has no list
+    if (gitLedger) return { ...out, consequential: true, unknown: "wl can't tell which files it changed from this folder, which is outside git: go back into the project's checkout", error: 'not a git checkout' };
+    return { ...out, error: 'not a git checkout' };
+  }
   const tree = current.tree ?? null;
   if (tree && cache.tree !== tree) Object.assign(cache, { tree, list: readList(top, tree), entries: undefined });
   const nowList = tree ? cache.list : null;
@@ -2091,14 +2206,14 @@ export function consequentialState(pkg, current, cache = {}) {
  * git ignores), so no state read before stands then. current() is the tree the gate judges by; tree()
  * reads one where none was. Returns {settle, consequential(pkg), current(), tree()}.
  */
-export function stopStates(pkgs, cwd, { exclude = [], current = null } = {}) {
+export function stopStates(pkgs, cwd, { exclude = [], current = null, gitLedger = false } = {}) {
   let before = current;
   let after = null;
   const cacheBefore = {};
   const early = new Map();
   if (pkgs.length) {
     before ??= gitTree(cwd, { exclude });
-    for (const pkg of pkgs) early.set(pkg.id, { base: pkg.base ?? null, flag: !!pkg.consequential, state: consequentialState(pkg, before, cacheBefore) });
+    for (const pkg of pkgs) early.set(pkg.id, { base: pkg.base ?? null, flag: !!pkg.consequential, state: consequentialState(pkg, before, cacheBefore, { gitLedger }) });
   }
   const readEarly = (pkg) => {
     const e = early.get(pkg.id);
@@ -2116,7 +2231,7 @@ export function stopStates(pkgs, cwd, { exclude = [], current = null } = {}) {
       after = gitTree(cwd, { exclude });
       // the cache holds only what the tree decides (it starts again on another tree); the files git ignores,
       // and the bytes on disk, are read again for each package
-      for (const p of due) settled.set(p.id, consequentialState(p, after, cacheBefore));
+      for (const p of due) settled.set(p.id, consequentialState(p, after, cacheBefore, { gitLedger }));
     },
     consequential: (pkg) => (settled ? settled.get(pkg.id) : readEarly(pkg)) ?? null,
     current: () => after ?? before,
@@ -2311,6 +2426,30 @@ export function satisfiedEvidence(req) {
     if (e.satisfied && (e.contract_v ?? 1) === v && !onExportedCopy(e)) return e;
   }
   return null;
+}
+
+export const ATTEMPTS_MAX = 3;
+
+/**
+ * Rule 3.4: the declared check's failed runs under the current contract since its last pass, on
+ * whatever code each ran. Extra evidence (another command) is not an attempt at the check, nor is a
+ * run that passed but was not credited (no checkout, the tree moved): the check did not fail.
+ * A pass that is not credited (an exported copy's) does not start the count again.
+ */
+export function failedAttempts(req) {
+  const v = req.contract_v ?? 1;
+  let n = 0;
+  for (const e of req.evidence) {
+    if (e.how !== 'tested' || e.extra || (e.contract_v ?? 1) !== v) continue;
+    if (e.satisfied) { if (!onExportedCopy(e)) n = 0; } else if (e.run?.exit !== 0 || !e.run.unknown) n++; // not a pass: the check failed, unless only wl could not credit it (run.unknown)
+  }
+  return n;
+}
+
+/** The line shown once the failed runs reach the rule's three (never a block); '' before then. */
+export function attemptsNote(req, ref = req.id) {
+  const n = failedAttempts(req);
+  return n >= ATTEMPTS_MAX ? `${n} failed attempts on ${ref}: change strategy or ask the owner` : '';
 }
 
 /** The latest pass on the current contract that ran on an exported copy, so is not credited; or null. */
@@ -2511,7 +2650,7 @@ const CHANGED_KINDS = ['gate file', 'test file', 'other'];
 
 /**
  * The files `pkg` changed since its base, on the code `current` describes (gitTree(): uncommitted changes
- * count): {base, files: [{path, kind}]}, the gate's own files first (those `state`, its consequentialState,
+ * count): {base, files: [{path, kind}], size (changeSize)}, the gate's own files first (those `state`, its consequentialState,
  * says it changed: listed in .wl-consequential, a listed one git ignores too), then the test files
  * (isTestPath), then the rest; or {unknown: why} where wl can't tell: never an empty list then. Both sides
  * of a rename count.
@@ -2529,7 +2668,7 @@ export function changedFiles(pkg, current, state = null) {
   const kind = (p) => (gate.has(p) ? 0 : isTestPath(p) ? 1 : 2);
   const paths = new Set([...gate, ...diff.flatMap((d) => (d.from ? [d.from, d.path] : [d.path])).map(pathKey)]);
   const files = [...paths].map((p) => ({ path: p, kind: kind(p) })).sort((a, b) => a.kind - b.kind || (a.path < b.path ? -1 : 1));
-  return { base: pkg.base, files: files.map((f) => ({ path: f.path, kind: CHANGED_KINDS[f.kind] })) };
+  return { base: pkg.base, files: files.map((f) => ({ path: f.path, kind: CHANGED_KINDS[f.kind] })), size: changeSize(top, baseTree, tree) };
 }
 
 /** changedFiles() as lines, for the close table and the review brief (`code` marks a path or a commit there; `indent`, the list's): at most 30 paths, then "and N more". */
@@ -2570,7 +2709,7 @@ export function reconciliation(pkg, current, { edits = null, consequential = nul
     }
     let note = '';
     if (['deferred', 'cancelled'].includes(r.state) && r.owner_quote) note = `owner: "${clip(r.owner_quote, 60)}"${r.owner_ref ? ` (${r.owner_ref})` : ''}`;
-    else if (r.state === 'blocked') note = `blocked: ${clip(r.reason, 60)}`;
+    else if (r.state === 'blocked') note = `blocked: ${clip(r.reason, 60)}${r.block ? `; needs: ${clip(r.block.needs, 60)}; tried: ${clip(r.block.tried, 40)}` : ''}`;
     else if (r.state === 'waiting') note = `waiting on ${r.wait?.on}: ${clip(r.wait?.question || r.wait?.job, 60)}`;
     else if (r.state === 'verified' && ev) note = proofNote(r, ev, edits?.get(r.id) ?? ev.test_edits); // what the pass proves: shown, never blocking
     lines.push(`| ${r.id}${r.mandatory ? '' : ' (optional)'} | ${r.state} | ${cell(evText)} | ${cell(note)} |`);
@@ -2595,7 +2734,7 @@ export function reconciliation(pkg, current, { edits = null, consequential = nul
     lines.push(`Independent review: ${ind.map((e) => `${cell(e.by_ref)}: ${cell(e.what)} (sandbox: ${e.sandbox ? cell(e.sandbox) : 'not recorded'})`).join('; ')}${standing}`);
   } else if (cons) lines.push('Independent review: none yet (required: consequential package)');
   if (pkg.asks.length) lines.push(`Asks: ${pkg.asks.join(', ')}`);
-  if (changed) lines.push(...changedLines(changed, { code: cell }));
+  if (changed) lines.push(...changedLines(changed, { code: cell }), ...[sizeLine(changed, { code: cell })].filter(Boolean));
   return lines.join('\n');
 }
 
@@ -2664,7 +2803,7 @@ export function closePackage(p, ctx, pkgRef, { acceptStale, owner, cwd = process
         problems.push(`--accept-stale needs the owner's words: --owner "<their exact words>"`);
       } else {
         // words about this package, said after the evidence they accept was recorded
-        confirmPending(L, ctx);
+        confirmPending(L, ctx, { refs: [pkg.id] });
         const times = stale.map(({ id }) => [id, Date.parse(satisfiedEvidence(pkg.requirements.find((r) => r.id === id))?.at)]);
         // a time that can't be read is unknown, never 0: the words must come after the evidence (WP-15/R10)
         const untimed = times.filter(([, t]) => !Number.isFinite(t)).map(([id]) => id);

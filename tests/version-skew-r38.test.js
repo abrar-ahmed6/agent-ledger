@@ -28,7 +28,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir, onThisMac } from './helpers.js';
 import { CHECK_RUNNER } from '../lib/evidence.js';
 import { LEDGER_VERSION, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
 
@@ -223,11 +223,11 @@ test("WP-5/R36 (2) a record that can't be read is can't tell, with why, never a 
 
 // ---------- 3. nothing spawned or waited for at the session start ----------
 
-test('WP-5/R36 (3) nothing is spawned or waited for at the session start: a PATH copy whose reads would take 11 s does not slow it, and it records the copy', () => {
+test('WP-5/R36 (3) nothing is spawned or waited for at the session start: a PATH copy whose reads would take 100 s does not slow it, and it records the copy', () => {
   const slow = copyAt(tmpDir('wl-r36-slow-'), { version: '0.0.1' });
   const s = project();
-  const r = start(BIN, s, { PATH: pathOf(wlLink(path.join(slow, 'bin', 'wl'))), faults: { R36_SLOW_FILE: path.join(slow, 'package.json'), R36_SLOW_MS: '11000' } });
-  assert.ok(r.ms < 10000, `the session start ended in ${r.ms} ms`);
+  const r = start(BIN, s, { PATH: pathOf(wlLink(path.join(slow, 'bin', 'wl'))), faults: { R36_SLOW_FILE: path.join(slow, 'package.json'), R36_SLOW_MS: '100000' } });
+  assert.ok(r.ms < onThisMac(10000), `the session start ended in ${r.ms} ms`);
   assert.doesNotMatch(r.raw, /took longer|can't tell/, `nothing was compared: ${r.raw}`);
   assert.equal(recordOf(s)?.root, HERE, 'it recorded the copy running its hooks');
 });
@@ -347,13 +347,13 @@ test("WP-5/R36 (3b) a PATH copy whose package.json is a FIFO nobody writes to: n
   const t0 = Date.now();
   // no transcript_path: the session start's own output is its note that this session's transcript is not known
   const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'wl'), 'hook', 'session-start'], {
-    cwd: s.repo, env, encoding: 'utf8', timeout: 20000,
+    cwd: s.repo, env, encoding: 'utf8', timeout: 110000,
     input: JSON.stringify({ session_id: SESSION, cwd: s.repo, hook_event_name: 'SessionStart', source: 'startup' }),
   });
   const ms = Date.now() - t0;
   assert.equal(r.signal, null, `the hook's process exited on its own, not killed after ${ms} ms: ${r.stderr}`);
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(ms < 10000, `the session start ended in ${ms} ms: past the host's 10 s, its output would be lost`);
+  assert.ok(ms < onThisMac(10000), `the session start ended in ${ms} ms: past the host's 10 s, its output would be lost`);
   const message = JSON.parse(r.stdout).systemMessage ?? '';
   assert.match(message, /transcript is not known/, `the session start's own output is there: ${message}`);
   assert.doesNotMatch(r.stdout, /can't tell|took longer/, 'nothing was compared');

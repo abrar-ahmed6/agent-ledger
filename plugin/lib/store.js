@@ -24,7 +24,10 @@ export { WlError };
 // run records its check runner, lib/evidence.js CHECK_RUNNER, and a pass from another runner or
 // with none recorded is stale. A wl from before the check runner credits such a pass on a matching
 // tree, so with a checkout updated before an installed copy two judges disagreed: WP-14/R3. It
-// refuses v3 instead: its Stop holds, and it credits nothing).
+// refuses v3 instead: its Stop holds, and it credits nothing). v4: a block carries a brief and ends
+// at the owner's next message (lib/model.js blockReq, lib/gate.js blockEnded). A wl from before it
+// exempts a block for good and takes one with no brief, and its re-block leaves the last brief's
+// time behind, which the newer gate reads as ended: it refuses v4 instead (review round 1).
 // A newer format is refused before it runs a check or does any other work, not only at the write
 // (WP-14/R5): lib/cli.js asks at the start of every command that would act, lib/hooks.js at the
 // start of every hook but the ledger-folder guard, and verifyRun and recordBaseline
@@ -44,7 +47,10 @@ export { WlError };
 // (newerFormat, refuseNewerFormat, and update before it takes the lock) resolve the same ledger
 // from the first bytes of each file (resolvedVersion), so a command or a hook is refused before it
 // does anything, without the ledger being parsed twice.
-export const LEDGER_VERSION = 3;
+export const LEDGER_VERSION = 4;
+/** Format 4 adds the block brief (`block` on a blocked requirement); a ledger with none is still format 3. */
+const BRIEF_FORMAT = 4;
+export const holdsBrief = (L) => (L.packages ?? []).some((p) => (p.requirements ?? []).some((r) => r.block));
 
 // Errors a caller must tell apart (the Stop hook holds on each) carry a stable code, so that
 // matching never depends on the wording: WL_BUSY (the lock is held by a live process),
@@ -540,11 +546,17 @@ export function firstTime(parts, env = process.env) {
 }
 
 /**
- * The ledger for cwd: {dir, ignored?, refused?}.
+ * The ledger for cwd: {dir, ignored?, refused?, project?}.
  * - WL_LEDGER_DIR, or EVAL_WL_LEDGER_DIR (tests and evals only): absolute, or a relative name found
  *   by walking up from cwd (created at cwd if none exists yet). Every walk is from the folder
  *   the OS puts cwd in (foldersUp: WP-15/R14).
  * - In git: <git common dir>/agent-ledger, shared by every worktree.
+ * - Outside git, for a session whose project folder (`project`: the hooks pass CLAUDE_PROJECT_DIR,
+ *   which Claude Code sets for them; wl's commands pass none) is a git checkout: the project's
+ *   ledger, with `project` (WP-21/R2). A session a `cd` moved out of its project still records
+ *   there, never in a new ledger in the folder it moved to. A project folder that is not there, or
+ *   that git can't answer for, is an error, never a ledger found from cwd instead. A project
+ *   outside git: as below.
  * - Outside git, as git itself said (a git that can't answer is an error, never "outside"):
  *   the nearest .agent-ledger at or above cwd that this account uses (its registry
  *   names it, since wl made it or the owner trusted it, and it is this account's alone), else
@@ -553,7 +565,7 @@ export function firstTime(parts, env = process.env) {
  *   trusted ledger above it (WP-5/R19). With no ledger to use and an untrusted one at cwd itself,
  *   cwd is refused (`refused`: its path, `why`; `dir` null). An untrusted ledger is never read.
  */
-export function findLedger(cwd = process.cwd(), env = process.env) {
+export function findLedger(cwd = process.cwd(), env = process.env, { project = null } = {}) {
   const override = env.WL_LEDGER_DIR || env.EVAL_WL_LEDGER_DIR; // EVAL_*: what claude plugin eval passes through
   if (override) {
     if (path.isAbsolute(override)) return { dir: override };
@@ -562,6 +574,13 @@ export function findLedger(cwd = process.cwd(), env = process.env) {
   }
   const common = gitCommonDir(cwd);
   if (common) return { dir: path.join(common, 'agent-ledger') };
+  if (project) {
+    if (!path.isAbsolute(project) || !isDir(project)) {
+      throw coded('WL_CANT_TELL', `the session's project folder ${project} (CLAUDE_PROJECT_DIR) is not ${path.isAbsolute(project) ? 'a directory' : 'an absolute path'}, so wl can't tell which ledger this session uses, and none was made`);
+    }
+    const home = gitCommonDir(project);
+    if (home) return { dir: path.join(home, 'agent-ledger'), project };
+  }
   const up = foldersUp(cwd, env);
   const here = path.join(up[0], '.agent-ledger');
   let passed = null; // the nearest ledger passed over: {dir, why}
@@ -577,9 +596,9 @@ export function findLedger(cwd = process.cwd(), env = process.env) {
   return { dir: here, ignored: passed.dir, why: passed.why };
 }
 
-/** The ledger directory for cwd (findLedger); a refused ledger throws, saying why. */
-export function resolveLedgerDir(cwd = process.cwd(), env = process.env) {
-  const r = findLedger(cwd, env);
+/** The ledger directory for cwd (findLedger, with its options); a refused ledger throws, saying why. */
+export function resolveLedgerDir(cwd = process.cwd(), env = process.env, opts = {}) {
+  const r = findLedger(cwd, env, opts);
   if (r.refused) throw new WlError(refusedText(r.refused, 'wl', r.why));
   return r.dir;
 }
@@ -604,7 +623,7 @@ export function revPath(p, rev) {
 
 export function emptyLedger() {
   return {
-    version: LEDGER_VERSION,
+    version: LEDGER_VERSION > BRIEF_FORMAT ? LEDGER_VERSION : BRIEF_FORMAT - 1,
     rev: 0,
     project: '',
     seq: { ask: 0, wp: 0, session: 0 },
@@ -1237,7 +1256,9 @@ export function update(p, fn, opts = {}) {
         return { e, raw: b.raw };
       });
       L.chain = { head: prev };
-      if (!(L.version >= LEDGER_VERSION)) L.version = LEDGER_VERSION;
+      // format 4 only when the ledger holds a brief: otherwise an older wl can still read what this one wrote
+      const want = LEDGER_VERSION > BRIEF_FORMAT || holdsBrief(L) ? LEDGER_VERSION : BRIEF_FORMAT - 1; // a format past the brief's stamps itself
+      if (!(L.version >= want)) L.version = want;
       // `version` and `rev` first, whatever order the file read had them in and whatever other keys
       // it holds (serialize)
       const json = serialize(L);

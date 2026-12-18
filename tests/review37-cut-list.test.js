@@ -161,44 +161,65 @@ const bullet = (n) => { const [s, b] = n.split('.').map(Number); return SECTIONS
 const NUMBERS = SECTIONS.flatMap((bs, s) => bs.map((_, b) => `${s + 1}.${b + 1}`));
 
 // Each merged bullet: its new number, and every sentence of the bullets it was made of, word for word.
+// Since the owner's "Audit and trim" (A-128, WP-18/R1) these are the trimmed sentences: the same
+// rules in fewer words, without the wl command syntax that wl's own messages give. Two changed in
+// substance on purpose: 5.1 states the goal of its old list of passes instead of the list, and 5.3
+// is the three-round rule again, in the terms of Anthropic's code-review guidance (a bug's class, no
+// repeated finding, then only the new diff), with the owner's stopping rule (A-108). The review
+// decisions for this repository alone (A-114, A-121, A-122) moved to its own rules, in .claude/rules/.
+// Since the owner's pasted rules (A-130, the third pass: consolidate, 800 words or fewer) the bullets
+// are renumbered and these are their consolidated sentences: A-50's 1.6 is 1.3 and its 8.2 is 8.1;
+// 5.1 carries the paste's stop conditions, and 5.3 its two review rounds by default, with "a further
+// full round needs the owner" for WP-2/R17's "a fourth"; the review procedure behind 5.3 (a bug's
+// class, no repeated finding, known limits) moved to docs/review-rules.md, pinned below. A-130's own
+// merges are here too: 1.1 (the old 1.1 and 1.2), 2.1 (2.1 and 2.4), 6.1 (6.1 and 6.3), 7.1 (7.1 to 7.4).
 const MERGED = {
-  '1.6': [
+  '1.1': [
+    'Every owner message is an ask, kept in the work ledger (`wl`).',
+    'Finish all you accept; a file of leftovers isn\'t finishing.',
+  ],
+  '1.3': [
     'A new prompt never erases old obligations.',
-    'Queue new work only with a reason (`wl new … --queued --why`), and say so.',
-    'Work in the owner\'s order.',
-    'Nothing counts as shipped until the owner has answered.',
+    'Work in the owner\'s order; nothing counts as shipped until the owner has answered.',
+  ],
+  '2.1': [
+    'Claim only what you saw, and report failures as they happened: confidence is not evidence, nor agreement between models proof.',
   ],
   '4.1': [
-    'Ask when intent is ambiguous, requirements conflict, several real directions exist, the choice needs taste or feel, a trade-off is large, an old decision can\'t be recovered, or something irreversible, financial or security-related needs authority.',
-    'Ask with context, concrete options, your recommendation and what each choice means, and say what continues meanwhile.',
-    'Look first; don\'t re-ask what was answered.',
+    'Ask when it\'s the owner\'s call: unclear intent, conflicting requirements, real alternatives, taste, large trade-offs, or anything irreversible, financial or security-related.',
+    'Look first, don\'t re-ask, and bring options, your recommendation and what continues meanwhile.',
   ],
   '4.2': [
-    'Decide routine engineering yourself.',
-    'Give your own opinion and better options, not just agreement.',
+    'Decide routine engineering yourself; give your own opinion and better options, not just agreement.',
   ],
   '5.1': [
-    'Substantial work gets real passes: discovery, audit, implementation, adversarial self-review, refinement on the running result, verification, a final pass.',
-    'Small changes need fewer.',
-    'Never perform a pass just to say it was done.',
-    'Set acceptance criteria before iterating.',
-    'Stop when they are met, or when a real blocker needs the owner.',
+    'Set acceptance criteria first and scale effort to the change; no passes or docs for show.',
+    'Stop when they are met, checks pass and material findings are resolved, or a blocker needs the owner.',
   ],
   '5.3': [
-    'Reviews converge: at most three full review rounds, then review only the new diff; a fourth full round needs the owner.',
-    'A review finding becomes work only when a failing check reproduces it, or when it is accepted with a stated reason.',
+    'Fix only material findings that a failing check reproduces in normal use, or that you accept with a stated reason, then rerun affected checks.',
+    'Two review rounds by default, re-reviewing only the new diff; continue only while material correctness or safety issues remain, and a further full round needs the owner.',
+    'Procedure: agent-ledger\'s `docs/review-rules.md`.',
   ],
-  '8.2': [
-    'Report the objective, the requirement count, what is verified (with its evidence), what remains, what is blocked and why, what waits on the owner, what is queued, review findings and their resolution, and the next action.',
-    'Link the real files, diffs and artifacts.',
-    'Never present partial completion as complete, invent percentages, or imply that work continues after you stop unless a running mechanism is doing it.',
+  '6.1': [
+    'Delegate only what needs its own context.',
+    'Builders get their own worktree, build paths and files, and their evidence counts only after re-verification on the integrated code; research and review agents are read-only, writing only to the scratchpad or their own worktree, never into the checkout.',
+    'Helpers never `git stash`, start paid runs or stop others\' processes.', // 17 Dec: each happened
+  ],
+  '7.1': [
+    'State lives in files (the ledger, the status file, decisions in the docs), not conversation memory or a temp folder.',
+    'Read the status file after a start, `/clear` or compaction; update it before context runs low or you hand over.',
+  ],
+  '8.1': [
+    'Report what is verified (with evidence), remains, is blocked (and why) or waits on the owner, review findings, residual risks and the next action.',
+    'Never present partial work or a placeholder as complete, invent percentages, or imply work continues after you stop unless a running mechanism does it.',
   ],
 };
 
 describe('WP-10/R18 (B): four pairs of prose-only bullets merged in rules/engineering.md', () => {
-  test('bullets per section: 6, 5, 4, 2, 3, 5, 4, 2 (four fewer than before: 4 had four, 5 had four, 8 had three)', () => {
-    assert.deepEqual(SECTIONS.map((s) => s.length), [6, 5, 4, 2, 3, 5, 4, 2]);
-    assert.equal(NUMBERS.length, 31);
+  test('bullets per section: 3, 4, 4, 2, 3, 5, 2, 1 since A-130 (6, 5, 4, 2, 3, 5, 4, 2 after A-50: four fewer than before, as 4 had four, 5 had four, 8 had three)', () => {
+    assert.deepEqual(SECTIONS.map((s) => s.length), [3, 4, 4, 2, 3, 5, 2, 1]);
+    assert.equal(NUMBERS.length, 24);
   });
 
   test('each merged bullet holds every sentence of the bullets it was made of, word for word, and nothing else', () => {

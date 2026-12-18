@@ -23,7 +23,9 @@
 //      or a claimer: WP-10/R16), itself or through a dependent; and a message in a session that
 //      has not held that package ends it for nobody, a dependent in that session's own package
 //      included (WP-13/R5);
-//   6. (the converse of 1) a block holds only what is really open.
+//   6. (the converse of 1) a block holds only what is really open. A blocked requirement is
+//      exempt until the owner's next message in a session that has held the package since the
+//      block, as a wait on the owner, with no 30-minute limit.
 // Rules 1, 5 and 6 are judged by a small oracle below, written from the gate's documented rules
 // (skills/work-ledger/reference/gate.md), not by collectItems.
 //
@@ -174,7 +176,7 @@ const tracker = () => ({ chain: {}, yielded: [], last: null, prompt: null, here:
 
 function initial() {
   const w = world();
-  // tr.held: for each requirement waiting on the owner, the sessions that have held the package since its wait began
+  // tr.held: for each requirement waiting on the owner or blocked, the sessions that have held the package since its wait began
   const st = { L: clone(w.base), env: { now: T0 + STEP, job: 'running', tree: 'A' }, tr: { [S1]: tracker(), [S2]: tracker(), held: {} }, path: [] };
   for (const s of SESSIONS) Object.assign(st.tr[s], { prompt: iso(T0), here: true }); // each holds a package from the start
   return st;
@@ -216,10 +218,10 @@ function canon(value, st) {
     let out = '{';
     for (const key of keys) {
       if (DROP.has(key) || v[key] === undefined) continue;
-      if (key === 'at' && !('on' in v)) continue; // when an ask or a proof was recorded; a wait's `at` stays
+      if (key === 'at' && !('on' in v) && !('needs' in v)) continue; // when an ask or a proof was recorded; a wait's and a block's `at` stay
       if (key === 'reason' && v.state !== 'blocked') continue; // a past block's reason
       if (key === 'log') { // a package's: who wrote to it since each wait on the owner began
-        const waits = [...v.requirements.map((r) => r.wait), v.review_wait].filter((x) => x?.at && x.on !== 'background').map((x) => msOf(x.at));
+        const waits = [...v.requirements.map((r) => r.wait), ...v.requirements.map((r) => (r.state === 'blocked' ? r.block : null)), v.review_wait].filter((x) => x?.at && x.on !== 'background').map((x) => msOf(x.at));
         out += `log:[${[...new Set(waits.length ? v.log.map((e) => `${e.by}${waits.map((a) => (msOf(e.at) >= a ? '+' : '-')).join('')}`) : [])].sort().join(',')}],`;
         continue;
       }
@@ -247,6 +249,13 @@ function waitLive(req, st) {
   return !(st.tr.held[req.id] ?? []).some((s) => st.tr[s].prompt && at <= Date.parse(st.tr[s].prompt));
 }
 
+/** A block holds until the owner's next message in a session that has held the package since, with no time limit; one with no time (an older ledger's) always holds. */
+function blockLive(req, st) {
+  const at = Date.parse(req.block?.at);
+  if (!Number.isFinite(at)) return true;
+  return !(st.tr.held[req.id] ?? []).some((s) => st.tr[s].prompt && at <= Date.parse(st.tr[s].prompt));
+}
+
 /** The requirement `dep` names, from `pkg`: R1 in the same package, or WP-n/Rn in any session's. */
 function depOf(st, pkg, dep) {
   const [a, b] = dep.includes('/') ? dep.split('/') : [pkg.id, dep];
@@ -260,7 +269,7 @@ function heldBy(pkg, req, st, seen = new Set()) {
     const t = depOf(st, pkg, dep);
     if (!t || seen.has(t.ref)) continue;
     seen.add(t.ref);
-    if (t.r.state === 'blocked') return t.ref;
+    if (t.r.state === 'blocked' && blockLive(t.r, st)) return t.ref;
     if (t.r.state === 'waiting' && waitLive(t.r, st)) return t.ref;
     if (!REQ_FINAL.includes(t.r.state)) {
       const deeper = heldBy(t.p, t.r, st, seen);
@@ -274,7 +283,7 @@ function heldBy(pkg, req, st, seen = new Set()) {
 function standing(pkg, req, st) {
   if (req.state === 'verified') return evidenceProblem(req, world().trees[st.env.tree]) ? 'open' : 'final';
   if (REQ_FINAL.includes(req.state)) return 'final';
-  if (req.state === 'blocked') return 'exempt';
+  if (req.state === 'blocked') return blockLive(req, st) ? 'exempt' : 'open';
   if (req.state === 'waiting') return waitLive(req, st) ? 'exempt' : 'open';
   return heldBy(pkg, req, st) ? 'exempt' : 'open';
 }
@@ -357,7 +366,12 @@ const EVENTS = [
   ...perReq('verify', (st, c, ref, r) => recordVerified(st.L, c, ref, { ...world().proofs[st.env.tree][r], by: c.session, at: iso(c.now) }, { satisfies: true })),
   ...perReq('wait on the owner', (st, c, ref, r) => { waitReq(st.L, c, ref, { question: 'Blue or green?' }); st.tr.held[r] = [c.session]; }, HELD),
   ...perReq('wait on the job', (st, c, ref) => waitReq(st.L, c, ref, { on: 'background', job: JOB }), HELD),
-  ...perReq('block', (st, c, ref) => blockReq(st.L, c, ref, 'needs the signing key'), HELD),
+  // blocking again must say what was tried since (lib/model.js blockReq): the walk alternates between two attempts
+  ...perReq('block', (st, c, ref, r) => {
+    const last = st.L.packages[0].requirements.find((q) => q.id === r)?.block?.tried;
+    blockReq(st.L, c, ref, 'needs the signing key', { needs: 'the owner to add the key', tried: last === 'the keychain' ? 'the CI secret' : 'the keychain' });
+    st.tr.held[r] = [c.session];
+  }, HELD),
   { name: 'the job ends', run: (st) => { if (st.env.job !== 'running') return false; st.env.job = 'ended'; } },
   { name: '31 minutes pass', dt: 31 * 60 * 1000, run: () => {} },
   { name: 'the code is edited', run: (st) => { if (st.env.tree !== 'A') return false; st.env.tree = 'B'; } },
@@ -383,7 +397,7 @@ function step(st, ev, out) {
   n.L.log.length = 0;
   if (n.L.yields_unshown) n.L.yields_unshown.length = 0;
   // the walk's note of a wait's holders lasts as long as the wait on the owner does
-  for (const r of n.L.packages[0].requirements) if (!(r.state === 'waiting' && r.wait?.on === 'owner')) delete n.tr.held[r.id];
+  for (const r of n.L.packages[0].requirements) if (!(r.state === 'waiting' && r.wait?.on === 'owner') && r.state !== 'blocked') delete n.tr.held[r.id];
   return n;
 }
 
@@ -391,10 +405,13 @@ function step(st, ev, out) {
 
 const newOut = (source) => ({ source, stops: 0, actions: {}, violations: [] });
 
+/** The processor time this process has used since `from`, in ms: what the walk costs, however busy the machine is. */
+const cpuSince = (from) => { const { user, system } = process.cpuUsage(from); return Math.round((user + system) / 1000); };
+
 let WALK = null;
 function walk() {
   if (WALK) return WALK;
-  const t0 = Date.now();
+  const from = process.cpuUsage();
   const out = newOut('walk');
   const root = initial();
   root.id = 0;
@@ -434,7 +451,7 @@ function walk() {
     if (!memo.has(k)) memo.set(k, 1 + succ[id].reduce((a, s) => a + paths(s, rem - 1), 0));
     return memo.get(k);
   };
-  WALK = { out, levels, sizes: levels.map((l, d) => (d === DEPTH ? last : l.length)), states: ids.size, transitions, sequences: paths(0, DEPTH) - 1, ms: Date.now() - t0, closes: world().closes.size };
+  WALK = { out, levels, sizes: levels.map((l, d) => (d === DEPTH ? last : l.length)), states: ids.size, transitions, sequences: paths(0, DEPTH) - 1, ms: cpuSince(from), closes: world().closes.size };
   return WALK;
 }
 
@@ -442,14 +459,14 @@ const show = (vs) => vs.slice(0, 5).map((v) => `\n  [rule ${v.rule}] ${v.path}\n
 const none = (vs, what) => assert.equal(vs.length, 0, `${what}: ${vs.length} violation${vs.length === 1 ? '' : 's'}${show(vs)}`);
 const ofRule = (n) => walk().out.violations.filter((v) => v.rule === n);
 
-test(`gate walk: every sequence of ${EVENTS.length} events to depth ${DEPTH}, in under 60 s`, (t) => {
+test(`gate walk: every sequence of ${EVENTS.length} events to depth ${DEPTH}, in under 60 s of processor time`, (t) => {
   const w = walk();
-  t.diagnostic(`${w.sequences} sequences, as ${w.states} distinct states and ${w.transitions} transitions; ${w.out.stops} Stops checked (${Object.entries(w.out.actions).map(([a, n]) => `${n} ${a}`).join(', ')}); ${w.closes} real closes; ${w.ms} ms`);
+  t.diagnostic(`${w.sequences} sequences, as ${w.states} distinct states and ${w.transitions} transitions; ${w.out.stops} Stops checked (${Object.entries(w.out.actions).map(([a, n]) => `${n} ${a}`).join(', ')}); ${w.closes} real closes; ${w.ms} ms of processor time`);
   t.diagnostic(`new states by depth: ${w.sizes.join(', ')}`);
   assert.ok(w.out.stops > 1000, 'the walk reached Stops');
   for (const a of ['allow', 'block', 'yield']) assert.ok(w.out.actions[a] > 0, `the walk saw a ${a}`);
   assert.ok(w.closes > 0, 'the walk asked close');
-  assert.ok(w.ms < 60000, `the walk took ${w.ms} ms`);
+  assert.ok(w.ms < 60000, `the walk took ${w.ms} ms of processor time`);
 });
 
 test('gate walk, rule 1: an allow means no mandatory item is open without a live exemption', () => none(ofRule(1), 'rule 1'));

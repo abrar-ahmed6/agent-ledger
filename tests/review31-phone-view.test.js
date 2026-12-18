@@ -172,8 +172,8 @@ test('R15 a blocked item goes under Needs you, with its reason, only when the re
   h.owner('Ship the exporter: the format, the upload and the docs.');
   h.wl('new', 'Exporter', '--from', 'A-1');
   for (const t of ['Export format chosen', 'Upload to the bucket', 'Exporter docs']) h.wl('req', 'WP-1', t);
-  h.wl('block', 'R1', 'The Owner has not said which format: CSV or Parquet');
-  h.wl('block', 'R2', 'the bucket returns 503 on every upload');
+  h.wl('block', 'R1', 'The Owner has not said which format: CSV or Parquet', '--needs', 'the owner to pick CSV or Parquet', '--tried', 'the spec and the old exporter');
+  h.wl('block', 'R2', 'the bucket returns 503 on every upload', '--needs', 'the storage service to recover', '--tried', 'three uploads, an hour apart');
   for (const [what, text] of [['wl status', h.wl('status')], ['session-start', h.start('resume')]]) {
     const n = group(text, NEEDS);
     assert.ok(n, `${what}: no Needs you group:\n${text}`);

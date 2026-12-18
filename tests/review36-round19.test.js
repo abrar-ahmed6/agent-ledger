@@ -156,7 +156,7 @@ function wakeupAt(now, crons) {
   notePrompt(L, c(now - 3 * 60000));
   newPackage(L, c(now - 2 * 60000), { title: 'Crons' });
   addReq(L, c(now - 2 * 60000), 'WP-1', { text: 'part 1' });
-  blockReq(L, c(now - 60000), 'R1', 'the build machine is down');
+  blockReq(L, c(now - 60000), 'R1', 'the build machine is down', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const d = stopGate(L, c(now), { backgroundTasks: [], sessionCrons: crons });
   assert.equal(d.action, 'allow');
   assert.doesNotMatch(d.systemMessage, /next wakeup/);

@@ -363,12 +363,12 @@ const HOLDS_R1 = /WP-1\/R1[^·]*(?:stale|not current|runner)/;
 
 describe('WP-14/R3 (c): the ledger format is 3, and a wl from before the check runner refuses it', () => {
   test('R3 this wl writes format 3, and wl version says so beside the check runner', () => {
-    assert.equal(LEDGER_VERSION, 3);
-    assert.equal(emptyLedger().version, 3);
+    assert.equal(LEDGER_VERSION, 4, 'format 3 since the check runner, 4 since block briefs');
+    assert.equal(emptyLedger().version, 3, 'no briefed block: still format 3');
     const s = project();
     assert.equal(ledgerOf(s).version, 3);
     // since WP-5/R35 the line starts with this copy's version (package.json's): "wl 0.2.0: check runner …"
-    assert.match(ok(NEW.cli(s, 'version')).stdout, /^wl \d+\.\d+\.\d+: check runner 7, ledger format 3, at /);
+    assert.match(ok(NEW.cli(s, 'version')).stdout, /^wl \d+\.\d+\.\d+: check runner 7, ledger format 4, at /);
   });
 
   test('R3 the rollout window, with the real wl of 618dbc7: its unversioned pass on a matching tree is credited by its own Stop and stale to this wl; after this wl\'s next write its Stop holds, and it credits nothing', (t) => {
@@ -451,7 +451,7 @@ function lineAt(now, crons) {
   notePrompt(L, c(now - 3 * 60000));
   newPackage(L, c(now - 2 * 60000), { title: 'Crons' });
   addReq(L, c(now - 2 * 60000), 'WP-1', { text: 'part 1' });
-  blockReq(L, c(now - 60000), 'R1', 'the build machine is down');
+  blockReq(L, c(now - 60000), 'R1', 'the build machine is down', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const d = stopGate(L, c(now), { backgroundTasks: [], sessionCrons: crons });
   assert.equal(d.action, 'allow');
   return d.systemMessage.split(' · ').filter((part) => /wakeup/.test(part)).join(' · ');
@@ -561,7 +561,7 @@ describe('WP-14/R4: the wakeup line gives the schedule in words where its form i
     ownerSays(s, 'Fix the nightly build.');
     ok(NEW.cli(s, 'new', 'Nightly', '--from', 'A-1'));
     ok(NEW.cli(s, 'req', 'WP-1', 'the nightly build is green'));
-    ok(NEW.cli(s, 'block', 'R1', 'the build machine is down'));
+    ok(NEW.cli(s, 'block', 'R1', 'the build machine is down', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun'));
     const out = stop(s, NEW, { session_crons: [loop('c0ffee12', '7 9 * * *'), once('beef0042', '30 14 3 12 *')] });
     assert.equal(out.decision, undefined, JSON.stringify(out));
     const want = 'wakeups scheduled (2, in no order): c0ffee12 "7 9 * * *" daily at 09:07 (recurring), beef0042 "30 14 3 12 *" on 3 Dec at 14:30 (one-shot)';

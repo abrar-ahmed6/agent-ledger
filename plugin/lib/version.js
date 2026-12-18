@@ -2,4 +2,4 @@
 // version, then run node scripts/sync-plugin.mjs; node scripts/sync-plugin.mjs --check fails while this
 // file differs. Every copy of wl takes its version from here (wl version, the hooks' record of their
 // copy), so no hook reads a file for it (WP-5/R39).
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';

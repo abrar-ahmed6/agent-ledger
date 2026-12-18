@@ -66,7 +66,7 @@ function project() {
   ok(wl('req', 'WP-1', 'Settings page title'), 'R9');
   ok(wl('req', 'WP-1', 'Settings page icon'), 'R10');
   ok(wl('wait', 'WP-1/R4', 'Which accent colour: teal or amber?'), 'wait R4');
-  ok(wl('block', 'WP-1/R5', 'the version file is missing'), 'block R5');
+  ok(wl('block', 'WP-1/R5', 'the version file is missing', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun'), 'block R5');
   ok(wl('done', 'WP-1/R6'), 'done R6');
   ok(wl('verify', 'WP-1/R6', '--how', 'inspected', '--what', 'read the route table'), 'verify R6');
   ok(wl('start', 'WP-1/R9'), 'start R9');
@@ -102,7 +102,7 @@ test('R7 wl ready says so when nothing can start, and still exits 0', () => {
   ok(wl('new', 'One thing'), 'wl new');
   ok(wl('req', 'WP-1', 'First'), 'R1');
   ok(wl('req', 'WP-1', 'Second', '--blocked-by', 'R1'), 'R2');
-  ok(wl('block', 'WP-1/R1', 'no access to the server'), 'block R1');
+  ok(wl('block', 'WP-1/R1', 'no access to the server', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun'), 'block R1');
   const r = wl('ready');
   assert.equal(r.code, 0, `${r.stderr}${r.stdout}`);
   assert.deepEqual(readyRefs(r.stdout), []);

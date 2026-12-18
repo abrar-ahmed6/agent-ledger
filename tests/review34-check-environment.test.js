@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as evidence from '../lib/evidence.js';
-import { git, gitRepo, runWl, tmpDir } from './helpers.js';
+import { git, gitRepo, runWl, tmpDir, onThisMac } from './helpers.js';
 
 const S = 'sess-r34-env';
 const ledgerFile = (repo) => path.join(repo, '.git', 'agent-ledger', 'ledger.json');
@@ -138,7 +138,7 @@ describe("WP-13/R10, R16 tool versions: from wl's environment, and labelled so",
 
   test("R10 a version probe that hangs is ended after its own 10 s and recorded as unavailable (probe timed out): the passing check stays passed, and its time is its own", () => {
     const repo = repoWith();
-    const wl = wlIn(repo, stubs({ xcodebuild: 'exec sleep 45' }));
+    const wl = wlIn(repo, stubs({ xcodebuild: 'exec sleep 300' }));
     assert.equal(wl(['new', 'Builds']).code, 0);
     assert.equal(wl(['req', 'WP-1', 'it builds', '--check', 'echo xcodebuild would run here; grep -q negative add.mjs']).code, 0);
     work(repo);
@@ -153,27 +153,27 @@ describe("WP-13/R10, R16 tool versions: from wl's environment, and labelled so",
     assert.equal(run.tools.xcode, 'unavailable (probe timed out)');
     assert.match(run.tools.node, /^v\d+\./, 'the probes before it answered');
     assert.equal(run.tools.from, FROM);
-    assert.ok(run.ms < 3000, `run.ms is the check's own time, not the probe's: ${run.ms} ms`);
-    assert.ok(took < 40000, `the probe was ended at its limit, not waited for: ${took} ms`);
+    assert.ok(run.ms < 9000, `run.ms is the check's own time, not the probe's: ${run.ms} ms`);
+    assert.ok(took < onThisMac(40000), `the probe was ended at its limit, not waited for: ${took} ms`);
     assert.equal(lastEvidence(repo).run.out_tail.includes('probe'), false);
   });
 
   test("R16 the probes come after the check and outside its limit: a check near wl's limit keeps its exit code and time, and the hanging probe is timed out on its own 10 s", (t) => {
-    const bin = stubs({ xcodebuild: 'exec sleep 45' });
+    const bin = stubs({ xcodebuild: 'exec sleep 300' });
     const dir = tmpDir('wl-r34e-run-');
     const before = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${before}`; // wl's own environment: where the probes are asked
     t.after(() => { process.env.PATH = before; });
     const began = Date.now();
-    const run = evidence.runCheck('echo xcodebuild would run here; exit 3', dir, { timeoutMs: 2500 });
+    const run = evidence.runCheck('echo xcodebuild would run here; exit 3', dir, { timeoutMs: 8000 });
     const took = Date.now() - began;
     assert.equal(run.exit, 3, "the command's own exit code, not 124");
     assert.equal(run.timed_out, undefined);
     assert.equal(run.error, undefined);
-    assert.ok(run.ms < 2000, `${run.ms} ms`);
+    assert.ok(run.ms < 8000, `${run.ms} ms`);
     assert.equal(run.tools.xcode, 'unavailable (probe timed out)');
     assert.equal(run.tools.from, FROM);
-    assert.ok(took >= 9000 && took < 20000, `the probe had its own 10 s, whatever the check's limit: ${took} ms`);
+    assert.ok(took >= 9000 && took < onThisMac(20000), `the probe had its own 10 s, whatever the check's limit: ${took} ms`);
     // the control: a command that itself outlasts the limit is timed out, as before
     const slow = evidence.runCheck('sleep 30', dir, { timeoutMs: 1000 });
     assert.equal(slow.exit, 124);

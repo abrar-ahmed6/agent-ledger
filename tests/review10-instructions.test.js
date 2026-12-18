@@ -7,15 +7,16 @@
 // What the hooks reference says (code.claude.com/docs/en/hooks, read 30 Nov 2026): the event fires
 // for each CLAUDE.md or .claude/rules/*.md file loaded into context (at session start, lazily later,
 // again after a compaction) and for each file one imports, with file_path, memory_type and
-// load_reason; it can't block, the host discards its output, and it doesn't fire for an AGENTS.md
-// Claude reads directly. Each test failed on the code before the change.
+// load_reason; it can't block, and the host discards its output. Since v2.1.346 it also fires when
+// Claude reads an AGENTS.md directly (read 17 Dec 2026). Each test failed on the code before the change,
+// except the AGENTS.md one, which pins what rulesNotLoaded already did.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, git, gitRepo, hostTranscript, readJson, runWl, tmpDir } from './helpers.js';
+import { ROOT, git, gitRepo, hostTranscript, readJson, runWl, tmpDir, onShortBudget } from './helpers.js';
 import { ledgerPaths, readMetrics, resolveLedgerDir } from '../lib/store.js';
 
 const S1 = 'a9a9a9a9-1111-4aaa-8aaa-000000000109';
@@ -90,7 +91,7 @@ test('R9 hook: it never takes the ledger lock, and input it can\'t use is only l
   const token = crypto.randomUUID();
   fs.mkdirSync(h.p.lock);
   fs.writeFileSync(path.join(h.p.lock, `owner.${token}`), JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() }));
-  const held = h.hook('prompt', { hook_event_name: 'UserPromptSubmit', prompt: 'Add a CSV export.' }, { extra: { WL_HOOK_BUDGET_MS: '3000' } });
+  const held = onShortBudget((extra) => h.hook('prompt', { hook_event_name: 'UserPromptSubmit', prompt: 'Add a CSV export.' }, { extra }), 3000);
   assert.match(held.stdout, /Ledger capture failed: [^"]*lock/, 'the lock holds a hook that writes the ledger');
   // with the full budget: a hook that waited for the lock would give up after 5 s, and record nothing
   const claudeMd = path.join(h.repo, 'CLAUDE.md');
@@ -207,4 +208,21 @@ test('R9 status: the file a CLAUDE.md or AGENTS.md link points to (in the projec
   assert.match(own.wl(['status']).stdout, /^Rules: no record that docs\/agents\.md loaded in this session\b/m);
   assert.equal(own.loaded(path.join(own.repo, 'AGENTS.md'), { reason: 'include', parent_file_path: path.join(own.repo, 'CLAUDE.md') }).code, 0);
   assert.doesNotMatch(own.wl(['status']).stdout, ANY_NOTE);
+});
+
+test('R9 status: an AGENTS.md that Claude reads directly (v2.1.346+ fires InstructionsLoaded for it) counts when it links to the rules', () => {
+  const h = project();
+  assert.equal(h.start().code, 0);
+  assert.match(h.wl(['status']).stdout, NOTE);
+  // the only record is the AGENTS.md read itself, no CLAUDE.md load
+  assert.equal(h.loaded(path.join(h.repo, 'AGENTS.md')).code, 0);
+  assert.doesNotMatch(h.wl(['status']).stdout, ANY_NOTE);
+  // an AGENTS.md of its own (no link to the rules) is not the rules
+  const own = project({ rules: false });
+  fs.mkdirSync(path.join(own.repo, 'rules'));
+  fs.writeFileSync(path.join(own.repo, 'rules', 'engineering.md'), '# Engineering rules\n');
+  fs.writeFileSync(path.join(own.repo, 'AGENTS.md'), '# How we work\n');
+  assert.equal(own.start().code, 0);
+  assert.equal(own.loaded(path.join(own.repo, 'AGENTS.md')).code, 0);
+  assert.match(own.wl(['status']).stdout, NOTE);
 });

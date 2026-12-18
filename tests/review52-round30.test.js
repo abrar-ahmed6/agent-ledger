@@ -33,7 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { CEILING, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir } from './helpers.js';
+import { CEILING, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, onShortBudget } from './helpers.js';
 import { confirmFormat, findLedger, ledgerPaths, readLatest, readMetrics, resolveLedgerDir, update, LEDGER_VERSION } from '../lib/store.js';
 import { addReq, newPackage, touchSession } from '../lib/model.js';
 import { CHECK_RUNNER, consequentialState, gitTree } from '../lib/evidence.js';
@@ -304,11 +304,10 @@ function project() {
  */
 function busyStopLetThrough(h, fault) {
   const free = holdLedgerLock(h.p.dir);
-  const env = { WL_HOOK_BUDGET_MS: '1500' };
   let last = null;
   try {
     for (let i = 0; i < 10; i++) {
-      last = h.hook('stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), { fault, env });
+      last = onShortBudget((env) => h.hook('stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), { fault, env }));
       assert.equal(last.code, 0, last.stderr);
       if (i === 0) assert.match(String(said(last)?.reason ?? ''), /ledger busy/, 'the fixture: the first Stop is held as busy');
       if (said(last)?.decision !== 'block') return last;

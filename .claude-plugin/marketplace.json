@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "agent-ledger",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "source": "./plugin",
       "description": "Work ledger hooks and the work-ledger skill."
     }

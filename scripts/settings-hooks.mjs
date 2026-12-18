@@ -18,7 +18,7 @@ const EVENTS = [
   ['InstructionsLoaded', null, 'instructions', 10], // log only (WP-4/R9)
   ['ConfigChange', null, 'config-change', 10], // log only (WP-5/R10)
   ['SubagentStop', null, 'subagent-stop', 10], // a subagent's uncommitted files, held once (WP-8/R2; the empty-report hold was cut in WP-10/R18)
-  ['PreToolUse', 'Edit|Write|NotebookEdit', 'pre-tool-use', 10], // denies an edit in the ledger folder, nothing else; no onFailure (WP-8/R2)
+  ['PreToolUse', 'Edit|Write|NotebookEdit', 'pre-tool-use', 10], // denies an edit in the ledger folder or of a persistence path, nothing else; no onFailure (WP-8/R2)
   ['StopFailure', null, 'stop-failure', 10], // log only (WP-8/R2)
 ];
 // The Stop hook runs the guard beside bin/wl, which runs `wl hook stop` and blocks when wl itself

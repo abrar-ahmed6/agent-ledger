@@ -73,6 +73,40 @@ export function hookBudget(env) {
 }
 
 const forced = (env) => env.WL_FORCE_ATTENDED === '1' || env.EVAL_WL_FORCE_ATTENDED === '1';
+// Orca's native Claude chat is a live human-facing structured chat, but Claude Code's
+// SDK/structured mode overwrites CLAUDE_CODE_SESSION_ATTENDED=0 even when a launch env sets 1
+// (WP-23/A-166/A-167; live probe 17 Dec 2026: ENTRYPOINT=orca, CLAUDECODE=1). Orca sets
+// CLAUDE_CODE_ENTRYPOINT=orca for its structured chats, but a headless `claude -p` started from a
+// chat's Bash inherits that env and would otherwise count as attended (rounds 56-57 P2). Orca
+// launches each native structured chat directly from `orca-provider-exec`; a nested child's parent
+// is a shell instead. So the env must match AND the Claude process's immediate parent executable
+// must be Orca's host (its executable path/name only, never its arguments: a shell command line can
+// mention that name). CLI terminals, claude -p and other hosts keep the normal rule. On a host
+// without ps (or a parent it can't read) this fails closed: an Orca chat isn't captured rather than
+// a child trusted.
+const isOrcaHost = (exe) => path.basename(String(exe || '').trim()) === 'orca-provider-exec';
+function parentCommand(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return '';
+  const pp = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 1000 });
+  const ppid = Number.parseInt(pp.stdout, 10);
+  if (Number.isInteger(ppid) && ppid > 0) {
+    const pc = spawnSync('ps', ['-o', 'comm=', '-p', String(ppid)], { encoding: 'utf8', timeout: 1000 });
+    const exe = (pc.stdout || '').trim();
+    if (exe) return exe;
+  }
+  // Some sandboxes deny ps. lsof still gives the parent pid and its executable path.
+  const l = spawnSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-F', 'pR'], { encoding: 'utf8', timeout: 1000 });
+  const m = (l.stdout || '').match(/^R(\d+)$/m);
+  if (!m) return '';
+  const lt = spawnSync('lsof', ['-a', '-p', m[1], '-d', 'txt', '-F', 'n'], { encoding: 'utf8', timeout: 1000 });
+  return ((lt.stdout || '').match(/^n(.+)$/m) || [])[1]?.trim() || '';
+}
+const orcaChat = (env, parent = parentCommand) => {
+  if (env.CLAUDE_CODE_ENTRYPOINT !== 'orca' || env.CLAUDECODE !== '1') return false;
+  const pid = Number.parseInt(env.CLAUDE_PID, 10);
+  return Number.isInteger(pid) && pid > 0 && isOrcaHost(parent(pid));
+};
+const hostAttended = (env) => env.CLAUDE_CODE_SESSION_ATTENDED === '1' || orcaChat(env);
 
 /**
  * Attended sessions only. WL_FORCE_ATTENDED (tests) and EVAL_WL_FORCE_ATTENDED (claude
@@ -81,7 +115,7 @@ const forced = (env) => env.WL_FORCE_ATTENDED === '1' || env.EVAL_WL_FORCE_ATTEN
  * flag never captures a real project. Living under TMPDIR is not enough.
  */
 export function attended(env, ledgerDir) {
-  if (env.CLAUDE_CODE_SESSION_ATTENDED === '1') return true;
+  if (hostAttended(env)) return true;
   return forced(env) && !!ledgerDir && harnessRootOf(ledgerDir) !== null;
 }
 
@@ -257,6 +291,33 @@ function withNote(stdout, note) {
   return JSON.stringify(o);
 }
 
+/** The session's project folder, as Claude Code gives it to hooks (CLAUDE_PROJECT_DIR), for findLedger (WP-21/R2). */
+const hookLedgerOpts = (env) => ({ project: typeof env.CLAUDE_PROJECT_DIR === 'string' && env.CLAUDE_PROJECT_DIR ? env.CLAUDE_PROJECT_DIR : null });
+// the events whose output adds context for Claude, by wl's name for the hook
+const CONTEXT_EVENTS = { 'session-start': 'SessionStart', prompt: 'UserPromptSubmit', answer: 'PostToolUse' };
+const CONTEXT_HOSTS = Object.values(CONTEXT_EVENTS);
+/**
+ * A hook's output, after it succeeded or failed, with the line saying that the session's folder `dir`
+ * is outside git, so the hook used its project's ledger (WP-21/R2), where Claude reads it: first in
+ * the context a SessionStart, UserPromptSubmit or PostToolUse hook adds (wl hook import's included:
+ * the host event its output names), within the prompt hook's PROMPT_CONTEXT_MAX; or in the reason a
+ * Stop blocks with. Claude's wl commands run in its folder, so it is told to run them from its own
+ * checkout: the project folder may be another one (a worktree session's is the main checkout).
+ * Other output is left as it is.
+ */
+function withProjectLedger(stdout, event, { dir, found, wl }) {
+  let o = {};
+  try { o = stdout ? JSON.parse(stdout) : {}; } catch { return stdout; }
+  const note = `wl: this session's folder ${dir} is outside git, so wl used the ledger of the session's project, ${found.project} (CLAUDE_PROJECT_DIR): ${found.dir}. Run ${wl} commands from inside the project's checkout this session works in: from this folder, wl looks for a ledger here instead.`;
+  const host = [o.hookSpecificOutput?.hookEventName, CONTEXT_EVENTS[event]].find((h) => CONTEXT_HOSTS.includes(h));
+  if (event === 'stop' && o.decision === 'block') o.reason = `${o.reason}\n\n${note}`;
+  else if (host) {
+    const text = [note, o.hookSpecificOutput?.additionalContext].filter(Boolean).join('\n\n');
+    o.hookSpecificOutput = { ...o.hookSpecificOutput, hookEventName: host, additionalContext: event === 'prompt' && text.length > PROMPT_CONTEXT_MAX ? `${text.slice(0, PROMPT_CONTEXT_MAX - 1)}…` : text };
+  } else return stdout;
+  return JSON.stringify(o);
+}
+
 /** The session start's one line for an untrusted .agent-ledger in the session's folder (WP-5/R5). */
 function refusedStart(dir, wl, why = "wl did not create it under this account, and it isn't trusted") {
   const fix = why.startsWith('wl did not create') ? `If it is the owner's, they can run "${wl} trust ${dir}" in their own terminal.` : why.startsWith('other users can write') ? `If it is the owner's, they can make it theirs alone (chmod -R go-w ${dir}) after checking what it holds.` : 'If it should be the owner\'s, its owner has to sort it out.';
@@ -327,7 +388,10 @@ function sessionStartHook(input, { env, p, wl, ignored = null, ignoredWhy }) {
     // then the file's
     const yielded = [...(L.yields_unshown ?? []), ...taken.map(([, y]) => y)].map((y) => `${y.items} (session ${String(y.session).slice(0, 8)}, ${y.at})`);
     const more = held.length - taken.length;
-    const yieldNote = yielded.length ? `wl: a turn ended with work still open: ${yielded.join('; ')}${more > 0 ? `; ${more} more held for the next session start` : ''}. It's still open (${wl} status).` : '';
+    // the owner reads this line: at most YIELDS_LISTED turns by name, the rest as a count (each is
+    // still counted, and its work is still open)
+    const unlisted = yielded.length - YIELDS_LISTED;
+    const yieldNote = yielded.length ? `wl: a turn ended with work still open: ${yielded.slice(0, YIELDS_LISTED).join('; ')}${unlisted > 0 ? `; ${unlisted} more` : ''}${more > 0 ? `; ${more} more held for the next session start` : ''}. It's still open (${wl} status).` : '';
     if (L.yields_unshown?.length) L.yields_unshown = [];
     const body = [ctxText, tamper, failedNote].filter(Boolean).join('\n');
     return {
@@ -348,23 +412,26 @@ function sessionStartHook(input, { env, p, wl, ignored = null, ignoredWhy }) {
   return { stdout: hookOut('SessionStart', text, note), kind: text ? 'context' : 'silent' };
 }
 
+// Hook context is written as facts about the project, not as commands: the hooks reference says text
+// framed as out-of-band system commands can trigger Claude's prompt-injection defenses, so Claude
+// shows it to the owner instead of using it (read 17 Dec 2026).
 function promptContext({ ask, dup, waiting, swept, paused = [], adopted = [] }, wl) {
   const parts = [];
-  if (adopted.length) parts.push(`wl: moved here from the session this one replaced (same process): ${adopted.join(', ')}; sort ${adopted.length === 1 ? 'it' : 'them'} before you stop.`);
+  if (adopted.length) parts.push(`wl: moved here from the session this one replaced (same process): ${adopted.join(', ')}; the Stop gate counts ${adopted.length === 1 ? 'it' : 'them'} as open until sorted (${wl} sort A-n --into WP-n[/Rn] | --ack "<why>").`);
   if (ask && !dup && ask.status === 'unsorted') {
-    parts.push(`wl: captured ${ask.id} (unsorted). Before you stop, sort it: ${wl} sort ${ask.id} --into WP-n[/Rn] | ${wl} new "<title>" --from ${ask.id} | ${wl} sort ${ask.id} --ack "<why>".`);
+    parts.push(`wl: captured ${ask.id} (unsorted). The Stop gate counts it as open until it is sorted, with ${wl} sort ${ask.id} --into WP-n[/Rn], ${wl} new "<title>" --from ${ask.id} or ${wl} sort ${ask.id} --ack "<why>".`);
   } else if (ask && !dup && ask.status === 'approval') {
-    parts.push(`wl: ${ask.id} reads as an approval. Record what it approves: ${wl} sort ${ask.id} --into WP-n/Rn (or --ack "<why>").`);
+    parts.push(`wl: ${ask.id} reads as an approval. What it approves is recorded with ${wl} sort ${ask.id} --into WP-n/Rn (or --ack "<why>").`);
   } else if (ask && dup && ['unsorted', 'approval'].includes(ask.status)) {
-    parts.push(`wl: this message is already captured as ${ask.id} (${ask.status}); sort it before you stop.`);
+    parts.push(`wl: this message is already captured as ${ask.id} (${ask.status}); the Stop gate counts it as open until it is sorted.`);
   }
   if (waiting.length) {
-    parts.push(`This may answer ${waiting.map((w) => `${w.ref} ("${clip(w.question || w.text, 80)}")`).join(', ')}: ${waiting.length === 1 ? 'that wait has' : 'those waits have'} ended, so act on it.`);
+    parts.push(`This may answer ${waiting.map((w) => `${w.ref} ("${clip(w.question || w.text, 80)}")`).join(', ')}: ${waiting.length === 1 ? 'that wait has' : 'those waits have'} ended.`);
   }
   if (ask && !dup && ask.similar?.length) {
-    parts.push(`Similar earlier: ${ask.similar.map((h) => `${h.ref} (${h.status})`).join('; ')}. Check whether this repeats undelivered work or a regression.`);
+    parts.push(`Similar earlier: ${ask.similar.map((h) => `${h.ref} (${h.status})`).join('; ')}. This may repeat undelivered work or a regression.`);
   }
-  if (paused.length) parts.push(`Paused by the owner: ${paused.map((x) => `${x.id} "${clip(x.title, 50)}" (${x.open} open)`).join(', ')}. If this message resumes it: ${wl} start ${paused[0].id}.`);
+  if (paused.length) parts.push(`Paused by the owner: ${paused.map((x) => `${x.id} "${clip(x.title, 50)}" (${x.open} open)`).join(', ')}. ${wl} start ${paused[0].id} resumes it.`);
   if (swept.length) parts.push(`Also captured from the transcript: ${swept.map((a) => `${a.id} (${a.source}, ${a.status})`).join(', ')}.`);
   if (!parts.length) return '';
   let text = parts.join(' ');
@@ -379,11 +446,27 @@ function promptHook(input, { env, p, wl }) {
   const text = !injected && typeof input.prompt === 'string' ? input.prompt : '';
   // only the owner's own message advances the owner clock (it ends waits); a wake-up or a
   // notification the host injects as a prompt is not the owner writing
+  const notePrefixed = !injected && !!text.trim() && text.trimStart().startsWith('<system-reminder>');
   const fromOwner = !!text.trim() && !isSystemText(text);
   let swNote = '';
   const res = write(p, (L) => {
     const { adopted } = touch(L, ctx, input, env, p, undefined, LIGHT);
     const mark = pinnedSize(L, ctx); // where this submission sits in the transcript: one submission, one position
+    // A note-prefixed prompt arrives here as one flattened string: the notes cannot be told from
+    // the owner's words safely. Record only the turn boundary (never the notes text); the Stop's
+    // transcript read captures the owner's blocks (WP-22/R1). A marker needs a way to meet its
+    // transcript event: its prompt_id, or the byte mark; without either there is nothing to read.
+    if (notePrefixed) {
+      const promptId = typeof input.prompt_id === 'string' && input.prompt_id.trim() ? input.prompt_id.trim() : null;
+      const sess = L.sessions[ctx.session];
+      if (sess && (promptId !== null || mark !== null)) {
+        const sha = crypto.createHash('sha256').update(text).digest('hex');
+        sess.pending_prompts ??= [];
+        const dup = sess.pending_prompts.find((x) => x && x.sha === sha
+          && ((promptId !== null && x.prompt_id === promptId) || (promptId === null && x.prompt_id === null && x.mark === mark)));
+        if (!dup) sess.pending_prompts.push({ id: crypto.randomUUID(), at: new Date(ctx.now).toISOString(), mark, prompt_id: promptId, sha, resolved: null });
+      }
+    }
     const waiting = fromOwner ? notePrompt(L, ctx) : [];
     const hasWaiting = fromOwner ? waiting.length > 0 : waitingOnOwner(L, ctx);
     let ask = null;
@@ -492,6 +575,7 @@ function heldStop(p, input, key, reason, { newer = false } = {}) {
 const heldYieldsFile = (p) => path.join(p.dir, 'holds', 'yields.json');
 /** What makes a yield the same one: taken into the ledger once by it, and dropped from the file by it. */
 const yieldKey = (y) => `${y?.at}|${y?.session}|${y?.items}`;
+const YIELDS_LISTED = 10; // the turns the session start's message names; the rest are counted
 const YIELDS_TAKEN_MAX = 500; // the yields one session start shows, and the keys the ledger keeps of them (the rest: said, and next time)
 /**
  * The file's entries: {list, bad}. No file is no entries. A file that is there and can't be read,
@@ -629,7 +713,7 @@ function testedHere(L, session) {
     && pk.requirements.some((r) => r.mandatory && r.state === 'verified' && evidence.satisfiedEvidence(r)?.how === 'tested'));
 }
 
-function stopHook(input, { env, p, wl }) {
+function stopHook(input, { env, p, wl, moved = false }) {
   const ctx = hookCtx(input, env);
   const tasks = Array.isArray(input.background_tasks) ? input.background_tasks : undefined;
   // the session's scheduled wakeups (CronCreate); older hosts send none
@@ -638,7 +722,9 @@ function stopHook(input, { env, p, wl }) {
   // at stake then, else under it if one turns out to be (the ledger can change while the Stop waits: WP-2/R26)
   const L0 = readLedger(p);
   const due = reviewDue(L0, ctx.session);
-  const reads = evidence.stopStates(due, input.cwd, { exclude: [p.dir], current: testedHere(L0, ctx.session) || due.length ? gitTree(input.cwd, { exclude: [p.dir] }) : null });
+  // `moved`: this folder is outside git and the ledger is its git project's, so a package due for its review
+  // can't be judged here, and is held for it (WP-21/R2)
+  const reads = evidence.stopStates(due, input.cwd, { exclude: [p.dir], current: testedHere(L0, ctx.session) || due.length ? gitTree(input.cwd, { exclude: [p.dir] }) : null, gitLedger: moved });
   const evidenceProblem = (r) => evidenceProblemOf(r, reads.current() ?? (evidence.satisfiedEvidence(r)?.how === 'tested' ? reads.tree() : null));
   // a consequential package with nothing left but its independent review (WP-2/R10): its state, read before
   // the lock for the packages due then, and settled under it (reads.settle, below; R26)
@@ -739,7 +825,7 @@ function importHook(input, { env, p, wl }) {
     return { got, again, bad };
   });
   const parts = [];
-  if (res.got.length) parts.push(`wl: imported ${res.got.length} record${res.got.length === 1 ? '' : 's'} from the owner's other channels as ${res.got.map((a) => `${a.id} (${a.status}, receipt ${a.receipt})`).join(', ')}: sort ${res.got.length === 1 ? 'it' : 'them'} before you stop (${wl} sort A-n …).`);
+  if (res.got.length) parts.push(`wl: imported ${res.got.length} record${res.got.length === 1 ? '' : 's'} from the owner's other channels as ${res.got.map((a) => `${a.id} (${a.status}, receipt ${a.receipt})`).join(', ')}; the Stop gate counts ${res.got.length === 1 ? 'it' : 'them'} as open until sorted (${wl} sort A-n …).`);
   if (res.again.length) parts.push(`${res.got.length ? '' : 'wl: '}already captured, not yet confirmed: ${res.again.map((a) => `${a.id} (${a.status}, receipt ${a.receipt})`).join(', ')}.`);
   if (res.bad.length) parts.push(`${res.bad.length} record${res.bad.length === 1 ? '' : 's'} skipped: each needs source review-page|in-app, a ref and text.`);
   const text = parts.join(' ');
@@ -758,8 +844,10 @@ function importHook(input, { env, p, wl }) {
 // hooks reference, read 30 Nov 2026). So this hook only logs: runHook writes its record as the run's
 // line in metrics.jsonl, {at, event: 'instructions', ms, work_ms, result, session, file_path,
 // load_reason}. It never reads, locks or writes the ledger, prints nothing, and a failure goes to
-// errors.log only. The host doesn't fire it for an AGENTS.md that Claude reads directly (the "Project
-// instructions" setting), only for one that a CLAUDE.md imports or that CLAUDE.md links to.
+// errors.log only. Since v2.1.346 the host also fires it when Claude reads an AGENTS.md directly
+// (the hooks reference, read 17 Dec 2026); before, only for one that a CLAUDE.md imports or that
+// CLAUDE.md links to. rulesNotLoaded counts such a record like any other: by the file it names, links
+// followed.
 
 const PATH_MAX = 4096; // a longer file_path is recorded cut
 
@@ -1301,27 +1389,77 @@ function subagentStopHook(input, { env, p }) {
 // (https://code.claude.com/docs/en/hooks#pretooluse, read 2 Dec 2026). The ledger is written only
 // by wl; an edit outside it was detected (chain.jsonl, wl audit), not prevented. This hook denies
 // Claude's own Edit, Write and NotebookEdit on a path inside the session's ledger folder, links
-// followed, and nothing else: no rule on Bash (WP-8/R12 waits on the owner), so a shell can still
+// followed, and on the persistence paths below, and nothing else: no rule on Bash (WP-8/R12 waits on the owner), so a shell can still
 // write there and detection stays the backstop. A call it lets through prints nothing and costs
 // no git call and no write (preToolCandidate, before anything else); a failure prints nothing.
+// The same tools are also refused on persistence paths (persistencePath): .git/hooks/, .git/config, .claude/hooks/,
+// .git/config.worktree, .claude/settings.json and settings.local.json (also in CLAUDE_CONFIG_DIR), .vscode/settings.json, tasks.json, launch.json and extensions.json,
+// node_modules/.bin/. A change there runs later, outside any sandbox. Narrow on
+// purpose: no other file, tests included, is refused (docs/research/filtered-2026-11.md:66 rejected a hook on test
+// edits). It needs no ledger, and WL_ALLOW_PERSISTENCE_EDITS=1 in the session's environment turns it off.
 // The reference gives `onFailure: "block"` for PreToolUse; the wiring leaves it off: a wl that
 // can't start would block every edit in every project, the one that repairs wl included.
 
 const FILE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
 const LEDGER_NAMES = new Set(['agent-ledger', '.agent-ledger']);
-/** The path a file tool would write, links followed; null for any other call. */
-function toolTarget(input, cwd) {
+/** The path a file tool would write, as written (made absolute, `..` folded): links not followed; null for any other call. */
+function toolFile(input, cwd) {
   if (!input || typeof input !== 'object' || !FILE_TOOLS.has(input.tool_name)) return null;
   const ti = input.tool_input;
   const file = ti && typeof ti === 'object' ? (typeof ti.file_path === 'string' ? ti.file_path : ti.notebook_path) : null;
   if (typeof file !== 'string' || !file) return null;
-  return realish(path.resolve(typeof input.cwd === 'string' && input.cwd ? input.cwd : cwd, file));
+  return path.resolve(typeof input.cwd === 'string' && input.cwd ? input.cwd : cwd, file);
 }
-/** False for a call that can't be an edit inside a ledger folder: decided on the path alone. {unread: why} for input that can't be read as a call: let through too (see above), and logged (WP-15/R10). */
+/** The path a file tool would write, links followed; null for any other call. */
+function toolTarget(input, cwd) {
+  const file = toolFile(input, cwd);
+  return file ? realish(file) : null;
+}
+/**
+ * The persistence path `target` is, else null (see the header above). Parts are compared lower-cased:
+ * a Mac's disk usually ignores case, so `.GIT/Hooks` is the same folder there (on a case-sensitive disk
+ * this only over-denies).
+ */
+function persistencePath(target, configDir = null) {
+  const parts = target.split(path.sep).map((x) => x.toLowerCase());
+  const n = parts.length;
+  const last = parts[n - 1];
+  for (let i = 0; i < n - 1; i++) {
+    if (parts[i] === '.git' && parts[i + 1] === 'hooks') return '.git/hooks/';
+    if (parts[i] === '.claude' && parts[i + 1] === 'hooks') return '.claude/hooks/';
+    if (parts[i] === 'node_modules' && parts[i + 1] === '.bin') return 'node_modules/.bin/';
+  }
+  const dir = n >= 2 ? parts[n - 2] : '';
+  if (dir === '.git' && last === 'config') return '.git/config'; // core.hooksPath, core.fsmonitor and the like run programs
+  if (last === 'config.worktree') return 'config.worktree'; // the same keys, per linked worktree (extensions.worktreeConfig)
+  // a CLAUDE_CONFIG_DIR that is not named .claude: its settings are the user settings (as configChangeHook reads it)
+  if (configDir && ['settings.json', 'settings.local.json'].includes(last) && path.dirname(target).toLowerCase() === configDir.toLowerCase()) return `${last} in CLAUDE_CONFIG_DIR`;
+  if (dir === '.claude' && (last === 'settings.json' || last === 'settings.local.json')) return `.claude/${last}`;
+  if (dir === '.vscode' && ['settings.json', 'tasks.json', 'launch.json', 'extensions.json'].includes(last)) return `.vscode/${last}`;
+  return null;
+}
+const ALLOW_PERSISTENCE = 'WL_ALLOW_PERSISTENCE_EDITS';
+function persistenceDeny(target, rule) {
+  const reason = `wl: ${target} is a persistence path (${rule}): a change there runs later, outside any sandbox (a git hook or config on the next git command, a settings hook, task or formatter when the editor or Claude Code next starts, a binary on the next npm script). Claude's own edits there are refused, in a project's files and in ~/.claude alike. Ask the owner to make the change, or to start this session with ${ALLOW_PERSISTENCE}=1 in its environment if the agent should make it.`;
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+}
+/**
+ * True for a call that may be an edit inside a ledger folder (the rest of the hook decides). {deny: stdout} for
+ * an edit of a persistence path: refused from the path alone, with no ledger looked for; the path as written and
+ * the path with links followed are both asked, since an editor reads the first and a link (node_modules/.bin/x)
+ * hides it from the second. False for any other call. {unread: why} for input that can't be read as a call: let
+ * through too (see above), and logged (WP-15/R10).
+ */
 function preToolCandidate(raw, env, cwd) {
   try {
-    const target = toolTarget(JSON.parse(raw), cwd);
-    if (!target) return false;
+    const file = toolFile(JSON.parse(raw), cwd);
+    if (!file) return false;
+    const target = realish(file);
+    if (env[ALLOW_PERSISTENCE] !== '1') {
+      const cfg = env.CLAUDE_CONFIG_DIR ? realish(path.resolve(env.CLAUDE_CONFIG_DIR)) : null;
+      const shown = persistencePath(file, cfg) ? file : persistencePath(target, cfg) ? target : null;
+      if (shown) return { deny: persistenceDeny(shown, persistencePath(shown, cfg)) };
+    }
     if (env.WL_LEDGER_DIR || env.EVAL_WL_LEDGER_DIR) return true; // a ledger under another name (tests, evals)
     return target.split(path.sep).some((part) => LEDGER_NAMES.has(part));
   } catch (e) { return { unread: e?.message ?? String(e) }; }
@@ -1329,7 +1467,7 @@ function preToolCandidate(raw, env, cwd) {
 /** The errors.log line for a PreToolUse input that could not be read: only beside a ledger that exists (the line must not make the folder: WP-8/R13). */
 function logUnreadToolCall(why, env, cwd) {
   try {
-    const p = ledgerPaths(resolveLedgerDir(cwd, env));
+    const p = ledgerPaths(resolveLedgerDir(cwd, env, hookLedgerOpts(env)));
     if (isDir(p.dir)) logError(p, 'hook pre-tool-use', new WlError(`the hook input could not be read as a tool call (${clip(mask(why), 200)}), so the call was let through unchecked`));
   } catch { /* the guard never fails a tool call */ }
 }
@@ -1413,26 +1551,27 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
   if (event === 'pre-tool-use') {
     const candidate = preToolCandidate(raw, env, cwd);
     if (candidate?.unread) logUnreadToolCall(candidate.unread, env, cwd);
+    if (candidate?.deny) return { stdout: candidate.deny, code: 0 }; // no ledger and no metric line: the path alone decides
     if (candidate !== true) return { stdout: '', code: 0 };
   }
   // the ledger-folder guard runs for every session, attended or not (WP-8/R13): a headless run can
   // write there too, and the guard captures nothing. Every other hook skips an unattended session.
   const guard = event === 'pre-tool-use';
-  if (!guard && env.CLAUDE_CODE_SESSION_ATTENDED !== '1' && !forced(env)) {
+  if (!guard && !hostAttended(env) && !forced(env)) {
     // an interactive session that is not marked attended would be skipped silently: say so once
-    if (event === 'session-start' && ['claude-desktop', 'cli'].includes(env.CLAUDE_CODE_ENTRYPOINT)) {
+    if (event === 'session-start' && ['claude-desktop', 'cli', 'orca'].includes(env.CLAUDE_CODE_ENTRYPOINT)) {
       return { stdout: JSON.stringify({ systemMessage: 'wl: this session is not marked attended (CLAUDE_CODE_SESSION_ATTENDED is not set), so the work ledger is not capturing it.' }), code: 0 };
     }
     return { stdout: '', code: 0 };
   }
   let preDir = null; // where this hook writes, found once (the preflight and the handler share it)
-  if (!guard && env.CLAUDE_CODE_SESSION_ATTENDED !== '1') {
+  if (!guard && !hostAttended(env)) {
     // forced: only for a harness-marked ledger; find where this hook would write before doing anything
     let dir = cwd;
     try { const j = JSON.parse(raw || '{}'); if (typeof j?.cwd === 'string' && isDir(j.cwd)) dir = j.cwd; } catch { /* reported below if it proceeds */ }
     let found = null; // a refused ledger has no dir: not a test ledger either
     let failed = null;
-    try { found = findLedger(dir, env); } catch (e) { failed = e; }
+    try { found = findLedger(dir, env, hookLedgerOpts(env)); } catch (e) { failed = e; }
     // The ledger could not be found (git did not answer): that is not "no test ledger" (WP-15/R10).
     // Whether this is a test run is then asked of the folder itself; if it is, the hook goes on and
     // reports the failure as any attended hook does (the Stop holds: WP-1/R23).
@@ -1449,6 +1588,7 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
   let looked = false; // the ledger of the folder the input names was looked for
   let record = null; // what a log-only hook adds to its metric line (InstructionsLoaded)
   let noMetric = false; // a PreToolUse call let through leaves no line
+  let moved = null; // {dir, found}: the hook's folder is outside git, and it uses its project's ledger (WP-21/R2)
   try {
     const handler = HANDLERS[event];
     if (!handler) throw new WlError(`unknown hook event "${event}" (expected ${HOOK_EVENTS.join(', ')})`);
@@ -1468,7 +1608,8 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
     const dir = typeof input.cwd === 'string' && input.cwd ? input.cwd : cwd;
     looked = true;
     if (preDir?.dir === dir && preDir.failed) throw preDir.failed;
-    const found = preDir?.dir === dir ? preDir.found : findLedger(dir, env);
+    const found = preDir?.dir === dir ? preDir.found : findLedger(dir, env, hookLedgerOpts(env));
+    if (found.project) moved = { dir, found };
     // an untrusted .agent-ledger in the session's folder (WP-5/R5): no ledger, nothing read or
     // written; the session start says so, the other hooks capture nothing and the Stop allows,
     // saying once per session that the gate is off, and why (WP-5/R27)
@@ -1483,7 +1624,10 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
     // a ledger in a newer format: asked before the handler does anything (WP-14/R5; see newerFormatHook),
     // of the ledger the reader resolves (WP-14/R6), and the refusal writes nothing, its metric line included
     const newer = guard ? null : newerFormat(p);
-    if (newer !== null) { ({ stdout, kind } = newerFormatHook(event, p, input, newer)); noMetric = true; } else ({ stdout, kind, metric: record = null, noMetric = false } = handler({ ...input, cwd: dir }, { env, p, wl, ignored: found.ignored, ignoredWhy: found.why }));
+    // with the project's ledger (WP-21/R2), only the ledger moves (the owner's A-146): the hook keeps
+    // the session's own folder, since CLAUDE_PROJECT_DIR may be another checkout than the one the
+    // session works in (in the desktop app, a worktree session's is the main checkout)
+    if (newer !== null) { ({ stdout, kind } = newerFormatHook(event, p, input, newer)); noMetric = true; } else ({ stdout, kind, metric: record = null, noMetric = false } = handler({ ...input, cwd: dir }, { env, p, wl, ignored: found.ignored, ignoredWhy: found.why, moved: !!found.project }));
     // a Stop that passed over a ledger it can't use says so once per session, so the owner sees
     // the gate looks at another ledger (WP-5/R27)
     if (event === 'stop' && found.ignored && firstTime(['stop-passed', sid, found.ignored, found.dir, found.why], env)) stdout = withNote(stdout, ignoredText(found.ignored, found.dir, wl, found.why));
@@ -1493,7 +1637,7 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
     // way: not on disk, and not from this process's own folder, which may be another project's.
     // Only a hook that failed before it had a folder to ask (input that can't be read) asks its own
     if (!p && !looked && !err?.noLedger) {
-      try { p = ledgerPaths(resolveLedgerDir(cwd, env)); } catch { /* not found: nothing is written */ }
+      try { p = ledgerPaths(resolveLedgerDir(cwd, env, hookLedgerOpts(env))); } catch { /* not found: nothing is written */ }
     }
     // a newer wl wrote the ledger while this hook ran, and lib/store.js refused it (its reader, or its
     // write): as the check before the handler, said in the same words, and nothing written (WP-14/R6).
@@ -1535,6 +1679,8 @@ export function runHook(event, raw, env, { cwd = process.cwd(), wl = 'wl', readE
       kind = 'error';
     }
   }
+  // said whether the hook succeeded or failed: a Stop held on a busy ledger names the ledger too
+  if (moved) stdout = withProjectLedger(stdout, event, { ...moved, wl });
   // the run's line is a write too: left out on a ledger the reader resolves as newer (WP-14/R8)
   if (p && !noMetric && mayWrite(p)) {
     appendMetric(p, { at: new Date().toISOString(), event, ms: Math.round(performance.now()), work_ms: Math.round(performance.now() - t0), result: kind, ...record });

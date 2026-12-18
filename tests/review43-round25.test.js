@@ -127,7 +127,7 @@ function project() {
   assert.ok(s.marked(), 'the check leaves its marker when it runs');
   fs.rmSync(mark);
   ok(NEW.cli(s, 'done', 'R1'));
-  assert.equal(headOf(s.p.file).version, LEDGER_VERSION);
+  assert.equal(headOf(s.p.file).version, LEDGER_VERSION - 1);
   return s;
 }
 /** That project after a wl one format ahead wrote it: format 4 in ledger.json and in its newest revision. */
@@ -164,7 +164,7 @@ describe('WP-14/R7 (a): the quick look at a ledger\'s format reads its own top-l
   test(`R7 the reviewer's reproduction: a nested format ${NEXT} before a format-${LEDGER_VERSION} header is not the ledger's format: the look says what the reader says, and wl works on it`, () => {
     const s = project();
     const L = nestBefore(s, { version: NEXT, rev: 1 });
-    assert.equal(readLedger(s.p).version, LEDGER_VERSION, 'the reader accepts it');
+    assert.equal(readLedger(s.p).version, LEDGER_VERSION - 1, 'the reader accepts it');
     assert.equal(newerFormat(s.p), null, 'the quick look took a nested field for the ledger\'s format');
     // so nothing is refused: the status doesn't call it newer, a hook leaves its metric line, the check runs
     assert.doesNotMatch(ok(NEW.cli(s, 'status')).stdout, /newer than this wl/);
@@ -179,7 +179,7 @@ describe('WP-14/R7 (a): the quick look at a ledger\'s format reads its own top-l
 
   test(`R7 the reviewer's reproduction, the other way round: a nested format ${LEDGER_VERSION} before a format-${NEXT} header hides nothing: the look says ${NEXT}, and a hook writes nothing`, () => {
     const s = newerProject();
-    const L = nestBefore(s, { version: LEDGER_VERSION, rev: headOf(s.p.file).rev });
+    const L = nestBefore(s, { version: LEDGER_VERSION - 1, rev: headOf(s.p.file).rev });
     assert.equal(L.version, NEXT);
     assert.throws(() => readLedger(s.p), (e) => e.code === 'WL_NEWER_FORMAT', 'the reader refuses it');
     assert.equal(newerFormat(s.p), NEXT, 'the quick look took a nested field for the ledger\'s format');
@@ -204,7 +204,7 @@ describe('WP-14/R7 (a): the quick look at a ledger\'s format reads its own top-l
     // the newer wl's commit, interrupted before it replaced ledger.json; then the other tool's rewrite
     fs.copyFileSync(revFile(s, rev - 1), s.p.file);
     nestBefore(s, { rev: rev + 5 });
-    assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION, rev: rev - 1 });
+    assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION - 1, rev: rev - 1 });
     assert.throws(() => readLedger(s.p), (e) => e.code === 'WL_NEWER_FORMAT', 'the reader rolls forward to the newer revision, and refuses it');
     assert.equal(newerFormat(s.p), NEXT, 'the quick look followed a nested rev, and missed the revision the reader rolls forward to');
     const before = folderOf(s.p);
@@ -216,7 +216,7 @@ describe('WP-14/R7 (a): the quick look at a ledger\'s format reads its own top-l
     const s = newerProject();
     const { rev } = headOf(s.p.file);
     const L = JSON.parse(fs.readFileSync(revFile(s, rev), 'utf8'));
-    fs.writeFileSync(revFile(s, rev), JSON.stringify({ meta: { version: LEDGER_VERSION, rev }, ...L }));
+    fs.writeFileSync(revFile(s, rev), JSON.stringify({ meta: { version: LEDGER_VERSION - 1, rev }, ...L }));
     fs.rmSync(s.p.file);
     assert.throws(() => readLedger(s.p), (e) => e.code === 'WL_NEWER_FORMAT');
     assert.equal(newerFormat(s.p), NEXT);
@@ -240,7 +240,7 @@ describe('WP-14/R7 (a): the quick look at a ledger\'s format reads its own top-l
     assert.doesNotMatch(fs.readFileSync(s.p.file, 'utf8'), HEADER, 'the fixture: the header is not at the start');
     assert.equal(newerFormat(s.p), null);
     ok(NEW.cli(s, 'req', 'WP-1', 'One more', '--optional'));
-    assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION, rev: rev + 1 });
+    assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION - 1, rev: rev + 1 });
     for (const f of [s.p.file, revFile(s, rev + 1)]) {
       const raw = fs.readFileSync(f, 'utf8');
       assert.match(raw, HEADER, `${path.basename(f)}, written by wl, starts: ${raw.slice(0, 60)}`);
@@ -418,7 +418,7 @@ describe('WP-14/R7 (b): a newer-format refusal met inside SubagentStop passes th
     const a = subagent(h, { cwds: ['parent', 'worktree'] });
     a.dirty();
     const was = headOf(h.p.file);
-    assert.equal(was.version, LEDGER_VERSION);
+    assert.equal(was.version, LEDGER_VERSION - 1);
     const mine = fs.readFileSync(h.p.file);
     ok(newerWl().run(['hook', 'session-start'], { cwd: h.repo, env: ENV3, input: h.startInput('resume') }));
     const next = revFileOf(h.p, was.rev + 1);

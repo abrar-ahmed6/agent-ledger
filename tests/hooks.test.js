@@ -66,7 +66,7 @@ test('prompt: captured as an unsorted ask, exact context', () => {
   const s = setup();
   const r = hook('prompt', input('prompt', s), s);
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, ctxOut('UserPromptSubmit', 'wl: captured A-1 (unsorted). Before you stop, sort it: wl sort A-1 --into WP-n[/Rn] | wl new "<title>" --from A-1 | wl sort A-1 --ack "<why>".'));
+  assert.equal(r.stdout, ctxOut('UserPromptSubmit', 'wl: captured A-1 (unsorted). The Stop gate counts it as open until it is sorted, with wl sort A-1 --into WP-n[/Rn], wl new "<title>" --from A-1 or wl sort A-1 --ack "<why>".'));
   const L = readLedger(s.p);
   assert.equal(L.asks[0].text, 'Add a dark mode toggle to Settings and write the release note for it.');
   assert.equal(L.asks[0].source, 'prompt');
@@ -74,7 +74,7 @@ test('prompt: captured as an unsorted ask, exact context', () => {
   // an acknowledgement says nothing; an approval asks what it approves
   assert.equal(hook('prompt', input('prompt', s, { prompt: 'thanks!' }), s).stdout, '');
   assert.equal(hook('prompt', input('prompt', s, { prompt: 'yes go ahead' }), s).stdout,
-    ctxOut('UserPromptSubmit', 'wl: A-3 reads as an approval. Record what it approves: wl sort A-3 --into WP-n/Rn (or --ack "<why>").'));
+    ctxOut('UserPromptSubmit', 'wl: A-3 reads as an approval. What it approves is recorded with wl sort A-3 --into WP-n/Rn (or --ack "<why>").'));
   assert.deepEqual(readLedger(s.p).asks.map((a) => a.status), ['unsorted', 'ack', 'approval']);
 });
 
@@ -88,7 +88,7 @@ test('stop: blocks on the unsorted ask with the exact reason, then allows once s
     reason: [
       'wl: this session still has 1 open item. Finish them, or record why they can\'t be finished yet, then stop.',
       '• A-1 unsorted: "Add a dark mode toggle to Settings and write the release note for it." → wl sort A-1 --into WP-n[/Rn] | wl new "<title>" --from A-1 | wl sort A-1 --ack "<why>"',
-      'Stuck on one? wl block <ref> "<reason>". Need the owner? wl wait <ref> "<question>", then ask it.',
+      'Stuck on one? wl block <ref> "<reason>" --needs "<action>" --tried "<what you tried>". Need the owner? wl wait <ref> "<question>", then ask it.',
     ].join('\n'),
   }));
   assert.equal(cli(['new', 'Dark mode', '--from', 'A-1'], s).code, 0);
@@ -190,9 +190,9 @@ test('prompt: a waiting item gets the "does this answer" hint, and similar asks 
   cli(['req', 'WP-1', 'accent colour'], s);
   cli(['wait', 'R1', 'Blue or green?'], s);
   const r = hook('prompt', input('prompt', s, { prompt: 'green please' }), s);
-  assert.equal(r.stdout, ctxOut('UserPromptSubmit', 'wl: captured A-2 (unsorted). Before you stop, sort it: wl sort A-2 --into WP-n[/Rn] | wl new "<title>" --from A-2 | wl sort A-2 --ack "<why>". This may answer WP-1/R1 ("Blue or green?"): that wait has ended, so act on it.'));
+  assert.equal(r.stdout, ctxOut('UserPromptSubmit', 'wl: captured A-2 (unsorted). The Stop gate counts it as open until it is sorted, with wl sort A-2 --into WP-n[/Rn], wl new "<title>" --from A-2 or wl sort A-2 --ack "<why>". This may answer WP-1/R1 ("Blue or green?"): that wait has ended.'));
   const r2 = hook('prompt', input('prompt', s, { prompt: 'Please add the dark mode toggle to Settings and write its release note' }), s);
-  assert.match(JSON.parse(r2.stdout).hookSpecificOutput.additionalContext, /Similar earlier: A-1 \(sorted → WP-1 \(active\)\)\. Check whether this repeats undelivered work or a regression\./);
+  assert.match(JSON.parse(r2.stdout).hookSpecificOutput.additionalContext, /Similar earlier: A-1 \(sorted → WP-1 \(active\)\)\. This may repeat undelivered work or a regression\./);
 });
 
 test('session-start after /clear in the same process takes the work over and shows it', () => {
@@ -305,7 +305,7 @@ test('prompt: an approval while a package is paused says how to resume it', () =
   cli(['req', 'WP-1', 'part one'], s);
   cli(['pause', 'WP-1', '--owner', 'stop after two for now'], s);
   const r = hook('prompt', input('prompt', s, { prompt: 'ok go ahead' }), s);
-  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /Paused by the owner: WP-1 "Five parts" \(1 open\)\. If this message resumes it: wl start WP-1\./);
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /Paused by the owner: WP-1 "Five parts" \(1 open\)\. wl start WP-1 resumes it\./);
 });
 
 test('e2e run 2 replay: wl not on PATH, an ack parks work; the label stays "wl:" and the ack resurfaces', () => {

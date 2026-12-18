@@ -255,7 +255,7 @@ function newerLedger() {
   assert.ok(s.marked(), 'the check leaves its marker when it runs');
   fs.rmSync(mark);
   ok(NEW.cli(s, 'done', 'R1'));
-  assert.equal(ledgerOf(s).version, LEDGER_VERSION);
+  assert.equal(ledgerOf(s).version, LEDGER_VERSION - 1);
   ok(newerWl().cli(s, 'req', 'WP-1', 'The notes are written', '--optional'));
   assert.equal(ledgerOf(s).version, NEXT, 'the wl one format ahead stamped the ledger');
   assert.ok(!s.marked());

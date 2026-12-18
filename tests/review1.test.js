@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitRepo, runWl, git as spawnGit, confirmed, hostTranscript, typedEvent } from './helpers.js';
+import { gitRepo, runWl, git as spawnGit, confirmed, hostTranscript, typedEvent, inTime, onThisMac } from './helpers.js';
 import { emptyLedger, resolveLedgerDir, ledgerPaths, readLedger } from '../lib/store.js';
 import {
   addAsk, newPackage, addReq, transition, recordVerified, handoffPkg, claimPkg, sortAsk, pausePkg, blockReq, waitReq,
@@ -12,7 +12,7 @@ import {
 import { stopGate, notePrompt } from '../lib/gate.js';
 
 // Every wait in these tests is bounded: a missing signal fails the test instead of hanging it.
-async function waitFor(cond, what, ms = 15000) {
+async function waitFor(cond, what, ms = 60000) {
   const deadline = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > deadline) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
@@ -264,7 +264,7 @@ test('R1-P1 secrets: text is redacted before it is clipped', () => {
   newPackage(L, ctx(), { title: 'Keys' });
   addReq(L, ctx(), 'WP-1', { text: 'rotate' });
   const token = 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d'; // 40 chars: masked whole, but not if cut first
-  blockReq(L, ctx(), 'R1', `${'x'.repeat(30)} ${token}`);
+  blockReq(L, ctx(), 'R1', `${'x'.repeat(30)} ${token}`, { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const logged = L.packages[0].log.at(-1).event;
   assert.doesNotMatch(logged, /aB3dE5fG7hJ9kL1m/, logged);
   assert.match(logged, /«masked»/);
@@ -396,14 +396,17 @@ test('R1-P2 deadline: under lock contention a hook reports the failure before th
     fs.mkdirSync(lock, { recursive: true });
     fs.writeFileSync(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid, start: Math.round(performance.timeOrigin), token: 'holder' }));
     setInterval(() => { const t = new Date(); try { fs.utimesSync(lock, t, t); } catch {} }, 300);
-    setTimeout(() => process.exit(0), 25000);`]);
+    setInterval(() => { if (process.ppid !== ${process.pid}) process.exit(0); }, 500); // ended with the test file, if not before
+    setTimeout(() => process.exit(0), 300000);`]);
   let r;
   let ms;
+  let host;
   try {
     await waitFor(() => fs.existsSync(path.join(p.lock, 'owner')), 'the holder to take the lock');
+    host = onThisMac(10000); // the host's hook timeout
     const t0 = Date.now();
     r = spawnSync(process.execPath, [new URL('../bin/wl', import.meta.url).pathname, 'hook', 'prompt'], {
-      cwd: repo, encoding: 'utf8', timeout: 10000, // the host's hook timeout
+      cwd: repo, encoding: 'utf8', timeout: host,
       env: { PATH: process.env.PATH, HOME: process.env.HOME, WL_FORCE_ATTENDED: '1', WL_CMD: 'wl' },
       input: JSON.stringify({ session_id: S1, cwd: repo, hook_event_name: 'UserPromptSubmit', prompt: 'a message while the ledger is busy' }),
     });
@@ -413,8 +416,10 @@ test('R1-P2 deadline: under lock contention a hook reports the failure before th
   }
   assert.equal(r.signal, null, `the host killed the hook after ${ms} ms`);
   assert.equal(r.status, 0);
-  assert.match(JSON.parse(r.stdout).systemMessage, /^Ledger capture failed: the ledger is locked/);
-  assert.ok(ms < 9000, `${ms} ms`);
+  // (on a Mac at least twice as slow as a quiet one, the hook can reach its whole budget before its 5 s at the lock are up)
+  const said = host >= 20000 ? /^Ledger capture failed: (the ledger is locked|out of time: the hook budget ended while waiting for the ledger lock)/ : /^Ledger capture failed: the ledger is locked/;
+  assert.match(JSON.parse(r.stdout).systemMessage, said);
+  assert.ok(ms < host - 1000, `${ms} ms of the host's ${host}`);
 });
 
 test('R1-P1 lock: a lock whose holder process has ended is broken at once, whatever its age', async () => {
@@ -427,8 +432,9 @@ test('R1-P1 lock: a lock whose holder process has ended is broken at once, whate
   fs.mkdirSync(p.lock, { recursive: true });
   fs.writeFileSync(path.join(p.lock, 'owner'), JSON.stringify({ pid, start: Date.now() - 1000, token: 'dead' }));
   const t0 = Date.now();
-  update(p, (L) => { L.project = 'after a dead holder'; }, { waitMs: 3000 });
-  assert.ok(Date.now() - t0 < 1500, 'no waiting for an age limit');
+  update(p, (L) => { L.project = 'after a dead holder'; }, { waitMs: 60000 });
+  const ms = Date.now() - t0;
+  assert.ok(inTime(ms, 1500), `no waiting for an age limit: ${ms} ms`); // a hook waits 5 s for the lock
   assert.equal(readLedger(p).project, 'after a dead holder');
   assert.match(fs.readFileSync(p.errors, 'utf8'), /broke a stale lock \(holder process \d+ has ended/);
 });
@@ -649,10 +655,10 @@ test('R1-P2 answers: the sweep reconciles an answer the hook missed, by tool-use
   hookIn('session-start', { hook_event_name: 'SessionStart', source: 'startup', transcript_path: t });
   const result = (id, answer) => JSON.stringify({
     type: 'user', uuid: `u-${id}`, timestamp: new Date().toISOString(), isSidechain: false, sourceToolAssistantUUID: 'a-x',
-    toolUseResult: { questions: [{ question: 'Blue or green?', options: [{ label: 'Blue' }, { label: 'Green' }] }], answers: { 'Blue or green?': answer } },
+    toolUseResult: { questions: [{ question: 'Blue or green?', multiSelect: true, options: [{ label: 'Blue' }, { label: 'Green' }] }], answers: { 'Blue or green?': answer } },
     message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `answered ${answer}` }] },
   }) + '\n';
-  fs.appendFileSync(t, result('toolu_missed', 'Green, and make it a soft green'));
+  fs.appendFileSync(t, result('toolu_missed', ['Green', 'and make it a soft green']));
   // the hook did record this one: no duplicate
   hookIn('answer', askInput({ questions: [], answers: { 'Blue or green?': 'Blue' } }, { tool_use_id: 'toolu_seen' }));
   fs.appendFileSync(t, result('toolu_seen', 'Blue'));

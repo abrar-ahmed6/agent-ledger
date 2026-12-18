@@ -249,6 +249,7 @@ test('WP-5/R40 (1) a sync killed after it wrote the temporary copy of lib/versio
   const constant = path.join(repo, 'lib', 'version.js');
   const before = fs.readFileSync(constant, 'utf8');
   const pkg = readJson(path.join(repo, 'package.json'));
+  const was = pkg.version; // the release this checkout is, before the fixture raises it
   pkg.version = '9.8.7';
   fs.writeFileSync(path.join(repo, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
   const killed = spawnSync(process.execPath, [path.join(repo, 'scripts', 'sync-plugin.mjs')], {
@@ -258,7 +259,7 @@ test('WP-5/R40 (1) a sync killed after it wrote the temporary copy of lib/versio
   assert.equal(fs.readFileSync(constant, 'utf8'), before, 'lib/version.js is whole, as it was');
   const v = versionOf(path.join(repo, 'bin', 'wl'));
   assert.equal(v.status, 0, `wl still loads it: ${v.stderr}`);
-  assert.match(v.stdout, /^wl 0\.2\.0: /);
+  assert.ok(v.stdout.startsWith(`wl ${was}: `), `wl still reports the version it had: ${v.stdout}`);
   const again = sync(repo);
   assert.equal(again.code, 0, again.out);
   assert.match(fs.readFileSync(constant, 'utf8'), /^export const VERSION = '9\.8\.7';$/m);

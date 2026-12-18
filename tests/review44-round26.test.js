@@ -104,7 +104,7 @@ function project() {
   ownerSays(s, 'Fix the restart.');
   ok(NEW.cli(s, 'new', 'Restart', '--from', 'A-1'));
   ok(NEW.cli(s, 'req', 'WP-1', 'A message survives a restart', '--optional'));
-  assert.equal(headOf(s.p.file).version, LEDGER_VERSION);
+  assert.equal(headOf(s.p.file).version, LEDGER_VERSION - 1);
   return s;
 }
 /** That project after a wl one format ahead wrote it: format 4 in ledger.json and in its newest revision. */
@@ -138,7 +138,7 @@ function versionTwice() {
   assert.notEqual(twice, raw, 'the fixture changes the file');
   assert.ok(twice.lastIndexOf('"version"') > 256, 'the fixture: the second version is past the first 256 bytes');
   fs.writeFileSync(s.p.file, twice);
-  assert.deepEqual(shown(twice), { version: LEDGER_VERSION, rev: JSON.parse(raw).rev }, 'the fixture: the header still says this wl\'s format');
+  assert.deepEqual(shown(twice), { version: LEDGER_VERSION - 1, rev: JSON.parse(raw).rev }, 'the fixture: the header still says this wl\'s format');
   assert.equal(JSON.parse(twice).version, NEXT, 'the fixture: parsed, the last one counts');
   refusedByReader(s, 'a format the header does not show');
   return s;
@@ -154,12 +154,12 @@ function revTwice() {
   const s = newerProject();
   const { rev } = headOf(s.p.file);
   const mine = fs.readFileSync(revFile(s, rev - 1), 'utf8');
-  assert.deepEqual(shown(mine), { version: LEDGER_VERSION, rev: rev - 1 }, 'the fixture: the revision before the newer wl\'s is this wl\'s');
+  assert.deepEqual(shown(mine), { version: LEDGER_VERSION - 1, rev: rev - 1 }, 'the fixture: the revision before the newer wl\'s is this wl\'s');
   const twice = mine.replace(/^(\{\s*"version"\s*:\s*\d+\s*,\s*"rev"\s*:\s*)\d+/, `$1${rev + 4}`).replace(/\n\}\n$/, `,\n  "rev": ${rev - 1}\n}\n`);
   fs.writeFileSync(s.p.file, twice);
-  assert.deepEqual(shown(twice), { version: LEDGER_VERSION, rev: rev + 4 }, 'the fixture: the header names a revision with no successor');
+  assert.deepEqual(shown(twice), { version: LEDGER_VERSION - 1, rev: rev + 4 }, 'the fixture: the header names a revision with no successor');
   assert.ok(!fs.existsSync(revFile(s, rev + 5)));
-  assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION, rev: rev - 1 }, 'the fixture: parsed, ledger.json is the revision before the newer wl\'s');
+  assert.deepEqual(headOf(s.p.file), { version: LEDGER_VERSION - 1, rev: rev - 1 }, 'the fixture: parsed, ledger.json is the revision before the newer wl\'s');
   assert.equal(headOf(revFile(s, rev)).version, NEXT, 'the fixture: the revision after it is the newer format');
   refusedByReader(s, 'the revision it rolls forward to');
   return s;
@@ -256,18 +256,18 @@ describe('WP-14/R8: the writer puts `version` and `rev` first whatever keys the 
     ok(NEW.cli(s, 'req', 'WP-1', 'One more', '--optional'));
     for (const f of [s.p.file, revFile(s, L.rev + 1)]) {
       const raw = fs.readFileSync(f, 'utf8');
-      assert.deepEqual(shown(raw), { version: LEDGER_VERSION, rev: L.rev + 1 }, `${path.basename(f)}, written by wl, starts: ${JSON.stringify(raw.slice(0, 60))}`);
+      assert.deepEqual(shown(raw), { version: LEDGER_VERSION - 1, rev: L.rev + 1 }, `${path.basename(f)}, written by wl, starts: ${JSON.stringify(raw.slice(0, 60))}`);
       // nothing of the ledger is lost by it, the other tool's keys included
       const back = JSON.parse(raw);
       for (const [k, v] of Object.entries(theirs)) assert.deepEqual(back[k], v, `${path.basename(f)}: key "${k}"`);
       assert.equal(back.packages[0].requirements.length, 2);
-      assert.deepEqual([back.version, back.rev], [LEDGER_VERSION, L.rev + 1]);
+      assert.deepEqual([back.version, back.rev], [LEDGER_VERSION - 1, L.rev + 1]);
       assert.equal(raw.match(/^ {2}"(?:version|rev)":/gm).length, 2, `${path.basename(f)}: each of the two keys is written once`);
     }
     assert.equal(fs.readFileSync(s.p.file, 'utf8'), fs.readFileSync(revFile(s, L.rev + 1), 'utf8'), 'ledger.json is the revision\'s own bytes');
     // and wl keeps working on it
     ok(NEW.cli(s, 'req', 'WP-1', 'And another', '--optional'));
-    assert.deepEqual(shown(fs.readFileSync(s.p.file, 'utf8')), { version: LEDGER_VERSION, rev: L.rev + 2 });
+    assert.deepEqual(shown(fs.readFileSync(s.p.file, 'utf8')), { version: LEDGER_VERSION - 1, rev: L.rev + 2 });
     assert.deepEqual(readLedger(s.p)['0'], theirs[0]);
   });
 
@@ -358,7 +358,7 @@ describe('WP-14/R8: SubagentStop confirms the ledger\'s format after its git cal
     const a = subagent(h, how);
     a.dirty();
     const was = headOf(h.p.file);
-    assert.equal(was.version, LEDGER_VERSION);
+    assert.equal(was.version, LEDGER_VERSION - 1);
     const mine = fs.readFileSync(h.p.file);
     ok(newerWl().run(['hook', 'session-start'], { cwd: h.repo, env: ENV3, input: h.startInput('resume') }));
     const next = revFileOf(h.p, was.rev + 1);

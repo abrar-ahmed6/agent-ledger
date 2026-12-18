@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { gitRepo, holdLedgerLock, runWl, tmpDir } from './helpers.js';
+import { gitRepo, holdLedgerLock, runWl, tmpDir, onShortBudget } from './helpers.js';
 import { confirmFormat, ledgerPaths, readLatest, readLedger, resolveLedgerDir, revPath, update, LEDGER_VERSION } from '../lib/store.js';
 
 const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0; // modes don't stop root
@@ -268,11 +268,10 @@ function project() {
 function busyStopLetThrough(h, fault) {
   assert.ok(path.isAbsolute(REAL_GIT), 'no git found on PATH');
   const free = holdLedgerLock(h.p.dir);
-  const env = { WL_HOOK_BUDGET_MS: '1500' };
   let last = null;
   try {
     for (let i = 0; i < 10; i++) {
-      last = h.hook('stop', { session_id: h.S, hook_event_name: 'Stop', stop_hook_active: i > 0, background_tasks: [], session_crons: [] }, { fault, env });
+      last = onShortBudget((env) => h.hook('stop', { session_id: h.S, hook_event_name: 'Stop', stop_hook_active: i > 0, background_tasks: [], session_crons: [] }, { fault, env }));
       assert.equal(last.code, 0, last.stderr);
       if (i === 0) assert.match(String(said(last)?.reason ?? ''), /ledger busy/, 'the fixture: the first Stop is held as busy');
       if (said(last)?.decision !== 'block') return last;

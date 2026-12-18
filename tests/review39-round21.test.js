@@ -28,8 +28,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, CEILING, HARNESS, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, runWl, tmpDir, typedEvent } from './helpers.js';
-import { emptyLedger, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
+import { ROOT, CEILING, HARNESS, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, runWl, tmpDir, typedEvent, cpuTime } from './helpers.js';
+import { emptyLedger, ledgerPaths, resolveLedgerDir, update, LEDGER_VERSION } from '../lib/store.js';
 import { newPackage, addReq, blockReq, recordEscape } from '../lib/model.js';
 import * as evidence from '../lib/evidence.js';
 import { stopGate, notePrompt } from '../lib/gate.js';
@@ -381,7 +381,7 @@ describe('WP-14/R1 the wl that judges and the wl that verifies may differ by a v
     // the ledger is in a format the older wl does not know: it judges nothing, and holds the stop
     const out = JSON.parse(r.stdout);
     assert.equal(out.decision, 'block', r.stdout);
-    assert.match(out.reason, /this ledger is format 3, newer than this wl \(it knows formats up to 2\)/);
+    assert.match(out.reason, new RegExp(`this ledger is format ${LEDGER_VERSION - 1}, newer than this wl \\(it knows formats up to 2\\)`));
     assert.doesNotMatch(r.stdout, /WP-1\/R1/, 'it says nothing of the pass, for or against');
   });
 
@@ -404,7 +404,7 @@ describe('WP-14/R1 the wl that judges and the wl that verifies may differ by a v
 // ====================================================================================
 
 const S2 = '39393939-cccc-4ccc-8ccc-000000000039';
-/** The allow note's wakeup line for a session that leaves blocked work at `now` with `crons` listed, and how long the Stop decision took. */
+/** The allow note's wakeup line for a session that leaves blocked work at `now` with `crons` listed, and the processor time the Stop decision took. */
 function stopWith(now, crons) {
   const L = emptyLedger();
   L.sessions[S2] = { pid: 639 };
@@ -412,10 +412,8 @@ function stopWith(now, crons) {
   notePrompt(L, c(now - 3 * 60000));
   newPackage(L, c(now - 2 * 60000), { title: 'Crons' });
   addReq(L, c(now - 2 * 60000), 'WP-1', { text: 'part 1' });
-  blockReq(L, c(now - 60000), 'R1', 'the build machine is down');
-  const t0 = performance.now();
-  const d = stopGate(L, c(now), { backgroundTasks: [], sessionCrons: crons });
-  const ms = performance.now() - t0;
+  blockReq(L, c(now - 60000), 'R1', 'the build machine is down', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
+  const [d, ms] = cpuTime(() => stopGate(L, c(now), { backgroundTasks: [], sessionCrons: crons }));
   assert.equal(d.action, 'allow');
   assert.match(d.systemMessage, /blocked: WP-1\/R1/);
   return { line: d.systemMessage.split(' · ').filter((part) => /wakeup/.test(part)).join(' · '), ms, note: d.systemMessage };
@@ -514,7 +512,7 @@ describe('WP-14/R2 the wakeup line lists the crons and claims no order', () => {
     ownerSays(s, 'Fix the nightly build.');
     ok(wl(s, 'new', 'Nightly', '--from', 'A-1'));
     ok(wl(s, 'req', 'WP-1', 'the nightly build is green'));
-    ok(wl(s, 'block', 'R1', 'the build machine is down'));
+    ok(wl(s, 'block', 'R1', 'the build machine is down', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun'));
     const withCrons = stop(s, { session_crons: [r0907, at10] });
     assert.equal(withCrons.decision, undefined, JSON.stringify(withCrons));
     assert.ok(withCrons.systemMessage.includes('wakeups scheduled (2, in no order): bbbb0002 "7 9 * * *" at 09:07 (one-shot), aaaa0003 "0 10 * * *" daily at 10:00 (recurring)'), withCrons.systemMessage);

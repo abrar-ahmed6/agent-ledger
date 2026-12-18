@@ -26,11 +26,37 @@ export function isSystemText(text) {
   return SYSTEM_PREFIXES.some((p) => s.startsWith(p));
 }
 
-function blocksText(content) {
-  if (typeof content === 'string') return content;
+const NOTE_OPEN = '<system-reminder>';
+const NOTE_CLOSE = '</system-reminder>';
+/**
+ * A text block that is wholly the app's own notes, in the shape the desktop app writes:
+ * `<system-reminder>` on its own line and `</system-reminder>` on its own line (WP-22/R1).
+ * A single-line tag-wrapped block is not that shape: it stays text, so an owner message like
+ * `<system-reminder>must not</system-reminder>` followed by more blocks is dropped whole as
+ * master drops it, never cut or read as a note (round 52's stated limit 12).
+ */
+const notesBlock = (t) => /^<system-reminder>\r?\n(?:[\s\S]*\r?\n)?<\/system-reminder>\s*$/.test(t.trim());
+/**
+ * The owner's words in a human message's text blocks: leading app note blocks are dropped whole,
+ * and the blocks after them are kept whole, but only when none of them starts with a note tag;
+ * otherwise the joined text is returned so `isSystemText` decides as master does. Tags inside a
+ * block are never parsed, so owner words that quote them are never cut and a note's own text can
+ * never pass for the owner's (the owner's A-154; WP-22/R1). `prefixed` says leading blocks were
+ * removed: that shape can also be an owner typing the literal tags (Claude Code 2.1.350 splits
+ * it into blocks), so attribution is uncertain and the ask is visible only, not approval authority.
+ */
+function ownerWords(parts) {
+  let i = 0;
+  while (i < parts.length && notesBlock(parts[i])) i += 1;
+  const rest = parts.slice(i);
+  if (!i || !rest.length || rest.some((t) => t.trimStart().startsWith(NOTE_OPEN))) return { text: parts.join('\n'), prefixed: false };
+  return { text: rest.join('\n').trimStart(), prefixed: true };
+}
+function textParts(content) {
+  if (typeof content === 'string') return [content];
   if (!Array.isArray(content)) return null;
   if (content.some((b) => b?.type === 'tool_result')) return null;
-  return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+  return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text);
 }
 
 /** The owner's words in a transcript event, or null. */
@@ -40,19 +66,45 @@ export function ownerMessage(e) {
     if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) return null;
     if (e.toolUseResult !== undefined) return null;
     if (e.origin && e.origin.kind !== 'human') return null;
-    const text = blocksText(e.message?.content);
+    const parts = textParts(e.message?.content);
+    const words = parts === null ? null : ownerWords(parts);
+    const text = words?.text ?? null;
     if (!text || !text.trim() || isSystemText(text)) return null;
-    return { text, source: 'prompt', uuid: e.uuid, at: Date.parse(e.timestamp) || null };
+    return { text, source: 'prompt', uuid: e.uuid, at: Date.parse(e.timestamp) || null, ...(words.prefixed ? { attribution: 'note-prefix' } : {}) };
   }
   if (e.type === 'attachment' && e.attachment?.type === 'queued_command') {
     const a = e.attachment;
     if (a.commandMode && a.commandMode !== 'prompt') return null;
     if (a.origin && a.origin.kind !== 'human') return null;
-    const text = blocksText(a.prompt);
+    const parts = textParts(a.prompt);
+    const words = parts === null ? null : ownerWords(parts);
+    const text = words?.text ?? null;
     if (!text || !text.trim() || isSystemText(text)) return null;
-    return { text, source: 'queued', uuid: e.uuid, at: Date.parse(e.timestamp) || Date.parse(a.timestamp) || null };
+    return { text, source: 'queued', uuid: e.uuid, at: Date.parse(e.timestamp) || Date.parse(a.timestamp) || null, ...(words.prefixed ? { attribution: 'note-prefix' } : {}) };
   }
   return null;
+}
+
+/**
+ * A type:"user" message that starts a new owner turn, independent of whether its text can be
+ * captured (notes-only, one-piece notes+words and excluded shapes still start a turn; WP-22/R1).
+ * Provenance decides when the host records it (origin.kind;"human", or older turnOrigin:"human");
+ * a legacy event with neither counts only when it is a capturable owner message, so
+ * machine/interrupt lines cannot erase a real turn.
+ */
+function ownerPromptEvent(e, parts) {
+  if (!e || e.type !== 'user' || e.isSidechain || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) return false;
+  if (e.toolUseResult !== undefined) return false;
+  const p = parts ?? textParts(e.message?.content);
+  if (p === null) return false;
+  if (e.origin) return e.origin.kind === 'human';
+  if (e.turnOrigin) return e.turnOrigin === 'human';
+  const w = ownerWords(p).text;
+  if (w.trim() && !isSystemText(w)) return true;
+  // a legacy host with no provenance can still have a note-prefixed owner message; a notes-only
+  // system reminder (every text block a complete note) is not a turn boundary
+  if (w.trimStart().startsWith(NOTE_OPEN)) return !(p.length > 0 && p.every((t) => notesBlock(t)));
+  return false;
 }
 
 // An AskUserQuestion result: a tool result that carries the owner's answers.
@@ -778,6 +830,59 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
     cur.unreadable = list.filter((u) => !(extra > 0 && (u.resolved || u.cleared) && extra-- > 0));
     glog(L, ctx, `${why}: ${file}`);
   };
+  // Pending prompt markers (a note-prefixed prompt the hook could not capture in one piece):
+  // resolved when the transcript event for that prompt is read, even when its words are excluded
+  // or the event is meta/sidechain/tool-shaped and skipped for capture (WP-22/R1).
+  const pendingPrompts = () => L.sessions?.[ctx.session]?.pending_prompts ?? [];
+  const hasPendingPrompt = () => pendingPrompts().some((p) => p && !p.resolved);
+  const promptEventHashes = (parts) => {
+    const out = new Set();
+    if (!parts?.length) return out;
+    for (const s of [parts.join('\n'), parts.join(''), parts.join('\n\n')]) out.add(crypto.createHash('sha256').update(s).digest('hex'));
+    return out;
+  };
+  const resolvePendingEvent = (e, lineStart, lineEnd) => {
+    const list = pendingPrompts();
+    if (!list.length) return false;
+    if (!list.some((p) => p && !p.resolved)) return false;
+    if (!e || e.type !== 'user' || e.isSidechain || e.isCompactSummary || e.isVisibleInTranscriptOnly) return false;
+    if (e.toolUseResult !== undefined) return false;
+    const content = e.message?.content;
+    if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) return false;
+    const ts = typeof e.timestamp === 'string' ? e.timestamp : null;
+    const outcome = ownerMessage(e) ? 'owner' : 'none';
+    const identity = (p) => `${p.prompt_id ?? ''}:${p.sha ?? ''}:${p.mark ?? ''}`;
+    const resolveGroup = (group) => {
+      const keys = new Set(group.map(identity));
+      const all = list.filter((p) => p && !p.resolved && keys.has(identity(p)));
+      for (const p of all) p.resolved = { at: ts, uuid: e.uuid ?? null, outcome };
+      return all.length > 0;
+    };
+    let matches = [];
+    if (e.promptId) for (const p of list) if (p && !p.resolved && p.prompt_id && p.prompt_id === e.promptId) matches.push(p);
+    if (matches.length) return resolveGroup(matches);
+    if (!e.isMeta) {
+      const parts = textParts(content);
+      if (!ownerPromptEvent(e, parts)) return false;
+      const hashes = promptEventHashes(parts);
+      const eligible = list.filter((p) => p && !p.resolved && typeof p.mark === 'number' && p.sha && hashes.has(p.sha)
+        && p.mark <= lineEnd
+        && !(p.prompt_id && e.promptId && p.prompt_id !== e.promptId));
+      if (!eligible.length) return false;
+      // the event whose line contains (or starts at) the marker's byte position; duplicates resolve
+      // together, and distinct prompts hooked before a flush pair FIFO by their own text hash
+      const inLine = eligible.filter((p) => lineStart <= p.mark && p.mark <= lineEnd);
+      const pool = inLine.length ? inLine : eligible;
+      const groups = new Map();
+      for (const p of pool) {
+        const k = identity(p);
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(p);
+      }
+      return resolveGroup(groups.values().next().value);
+    }
+    return false;
+  };
   try {
     const st = fs.fstatSync(fd);
     let cur = L.sweep[key];
@@ -831,7 +936,7 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
       const status = classify ? classify(m.text, m) : 'unsorted';
       // history never becomes a new ask; it may still be the transcript's record of a hook capture
       const confirmed = { via: 'transcript', uuid: m.uuid ?? null, at: iso(ctx.now) };
-      const { ask, dup } = addAsk(L, ctx, { text: m.text, source: m.source, uuid: m.uuid, at: m.at ?? ctx.now, status, capture: 'sweep', create: !history, confirmed });
+      const { ask, dup } = addAsk(L, ctx, { text: m.text, source: m.source, uuid: m.uuid, at: m.at ?? ctx.now, status, capture: 'sweep', create: !history, confirmed, attribution: m.attribution });
       if (ask && !dup) {
         // an event the transcript records with no time: its time is not this sweep's, it is unknown
         if (!m.at) ask.at_unknown = true;
@@ -867,6 +972,7 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
           continue;
         }
         const m = ownerMessage(e);
+        resolvePendingEvent(e, h.at, h.at + h.len + 1);
         if (m) takeOwner(m, false);
       }
       if (held.length && (!keep || out.captured.length > before)) glog(L, ctx, `the turn in progress began before the floor, at byte ${held[0].at}${keep ? ' (so far: the read stopped short)' : ''}: its ${held.length} owner event${held.length === 1 ? '' : 's'} read as new: ${file}`);
@@ -1069,7 +1175,9 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
         if (line.includes('wl-import:')) confirmReceipts(L, ctx, line, belongs);
         if (line.includes('"tool_use"') && HOOK_CALL.test(line)) noteManualHooks(L, ctx, line, belongs, seenHooks, ceiling);
         const answerLine = mayBeAnswer(line);
-        if (!answerLine && !mayBeOwner(line)) continue;
+        const ownerLine = !answerLine && mayBeOwner(line);
+        const pendingLine = !answerLine && !ownerLine && line.includes('"type":"user"') && hasPendingPrompt();
+        if (!answerLine && !ownerLine && !pendingLine) continue;
         let e;
         try {
           e = JSON.parse(line);
@@ -1078,6 +1186,8 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
           continue;
         }
         if (belongs && !belongs(e)) continue; // another session's event in a shared transcript
+        const lineEnd = lineStart + lineBuf.length + 1;
+        if (pendingLine) { resolvePendingEvent(e, lineStart, lineEnd); continue; }
         if (answerLine) {
           const r = e.toolUseResult;
           const ts = Date.parse(e.timestamp) || 0;
@@ -1088,14 +1198,24 @@ export function sweepTranscript(L, ctx, { file, key = file, belongs = null, clas
           continue;
         }
         const m = ownerMessage(e);
-        if (!m) continue;
-        const history = !!(m.at && m.at < floorAt(lineStart));
+        const markerMatched = resolvePendingEvent(e, lineStart, lineEnd);
+        const rawHistory = m ? !!(m.at && m.at < floorAt(lineStart)) : false;
         if (inTurnPart(lineStart)) {
-          // a later typed prompt starts a later turn: one from before the floor may be the turn's
-          // start (held), one after it is new anyway (then nothing before it is the turn's)
-          if (m.source === 'prompt') cur.turn.held = history ? [{ at: lineStart, len: lineBuf.length }] : [];
-          else if (history) holdForTurn(lineStart, lineBuf.length, false);
+          // a later typed prompt starts a later turn, even when its text is dropped: one from
+          // before the floor may be the turn's start (held), one after it is new anyway (then
+          // nothing before it is the turn's). Replacing held also stops an earlier turn being
+          // imported, and seeding it holds the queued events after a dropped prompt (WP-22/R1).
+          const parts = e.type === 'user' ? textParts(e.message?.content) : null;
+          if (ownerPromptEvent(e, parts)) {
+            const ts = Date.parse(e.timestamp) || 0;
+            const hist = m ? rawHistory : (!ts ? true : ts < floorAt(lineStart));
+            cur.turn.held = hist ? [{ at: lineStart, len: lineBuf.length }] : [];
+          } else if (m && rawHistory) holdForTurn(lineStart, lineBuf.length, false);
         }
+        if (!m) continue;
+        // an owner prompt event matched by its pending marker is the prompt of this turn, never
+        // history, even when its event was written before the hook's floor (WP-22/R1)
+        const history = markerMatched && m.source === 'prompt' ? false : rawHistory;
         takeOwner(m, history);
       }
       const u = lastLine && lastLine.toString('utf8').match(/"uuid":"([^"]+)"/);

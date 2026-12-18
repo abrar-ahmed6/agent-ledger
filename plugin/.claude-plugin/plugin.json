@@ -1,6 +1,6 @@
 {
   "name": "agent-ledger",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Work ledger (wl): captures the owner's asks, gates the end of a turn on open requirements, records executed evidence.",
   "author": {
     "name": "agent-ledger"

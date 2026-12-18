@@ -489,8 +489,9 @@ describe('WP-14/R15 yields: a yield kept beside the ledger is counted once by it
     const many = Array.from({ length: 501 }, (_, i) => ({ ...A, session: `${String(i).padStart(8, '0')}-turn` }));
     h.put(many);
     const first = h.start();
-    assert.match(first, /session 00000499/);
-    assert.doesNotMatch(first, /session 00000500/);
+    // the message names ten of them and counts the rest (hook facts, review round 1)
+    assert.match(first, /session 00000009, [^)]*\); 490 more; 1 more held/);
+    assert.doesNotMatch(first, /session 00000010/);
     assert.match(first, /1 more held for the next session start/, 'the cap was applied silently');
     assert.equal(h.counted(), was + 500);
     const second = h.start(); // the same 500 again, cleaned after it

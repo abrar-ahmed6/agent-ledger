@@ -380,11 +380,11 @@ test('R4 format: every commit stamps the format, and a wl that meets a newer one
   const p = store.ledgerPaths(path.join(tmpDir(), 'agent-ledger'));
   store.update(p, (L) => { L.project = 'x'; });
   const known = store.readLedger(p).version;
-  assert.equal(known, store.LEDGER_VERSION, 'stamped with the format this wl writes');
+  assert.equal(known, store.LEDGER_VERSION - 1, 'stamped with the format this wl writes (3 until a block carries a brief)');
   // a newer wl commits its format
-  store.update(p, (L) => { L.version = known + 1; L.newer_field = { kept: true }; });
+  store.update(p, (L) => { L.version = store.LEDGER_VERSION + 1; L.newer_field = { kept: true }; });
   const before = fs.readFileSync(p.file, 'utf8');
-  assert.throws(() => store.update(p, (L) => { L.project = 'y'; }), new RegExp(`format v${known + 1}, written by a newer wl.*refuses to write`));
+  assert.throws(() => store.update(p, (L) => { L.project = 'y'; }), new RegExp(`format v${store.LEDGER_VERSION + 1}, written by a newer wl.*refuses to write`));
   assert.equal(fs.readFileSync(p.file, 'utf8'), before, 'nothing was written');
   assert.equal(fs.existsSync(p.lock), false, 'the lock was not touched');
 });

@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CEILING, ROOT, TEST_TMP, HARNESS, git, gitRepo, holdLedgerLock, runWl, tmpDir } from './helpers.js';
+import { CEILING, ROOT, TEST_TMP, HARNESS, git, gitRepo, holdLedgerLock, runWl, tmpDir, onShortBudget } from './helpers.js';
 import * as store from '../lib/store.js';
 import { addReq, newPackage, touchSession } from '../lib/model.js';
 import { consequentialState, gitTree } from '../lib/evidence.js';
@@ -305,12 +305,12 @@ describe('WP-15/R16 (b) a Stop whose ledger lookup failed does not answer, every
     const f = repoWithWork();
     const free = holdLedgerLock(f.p.dir);
     try {
-      const env = { WL_HOOK_BUDGET_MS: '1500' };
-      const first = stop(f, {}, env);
+      const busy = (extra) => JSON.parse(onShortBudget((env) => ({ stdout: JSON.stringify(stop(f, extra, env)), stderr: '' })).stdout);
+      const first = busy({});
       assert.equal(first.decision, 'block', JSON.stringify(first));
       assert.match(first.reason, /ledger busy/);
       const outs = [];
-      for (let i = 0; i < 4 && (outs.at(-1)?.decision ?? 'block') === 'block'; i++) outs.push(stop(f, ACTIVE, env));
+      for (let i = 0; i < 4 && (outs.at(-1)?.decision ?? 'block') === 'block'; i++) outs.push(busy(ACTIVE));
       assert.equal(outs.at(-1).decision, undefined, `a busy ledger is still let through by its own count: ${JSON.stringify(outs).slice(0, 600)}`);
       assert.match(outs.at(-1).systemMessage, /ledger busy/);
       assert.ok(!exists(path.join(f.state, OLD_COUNTS)), 'the hook answered each time, so the guard counted nothing');

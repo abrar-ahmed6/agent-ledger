@@ -119,7 +119,7 @@ function project() {
   assert.ok(s.marked(), 'the check leaves its marker when it runs');
   fs.rmSync(mark);
   ok(NEW.cli(s, 'done', 'R1'));
-  assert.equal(headOf(s.p.file).version, LEDGER_VERSION);
+  assert.equal(headOf(s.p.file).version, LEDGER_VERSION - 1);
   return s;
 }
 /**

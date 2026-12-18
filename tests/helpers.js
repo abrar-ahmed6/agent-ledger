@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { markHarness } from '../lib/harness.js';
 import { findLedger } from '../lib/store.js';
 
@@ -99,6 +99,75 @@ export function runWl(args, { cwd, env = {}, input } = {}) {
     cwd, input, encoding: 'utf8', env: { ...base, ...env }, timeout: 60000,
   });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, signal: r.signal };
+}
+
+// ---------- tests of time, on a Mac that is busy with other work ----------
+// Wall time says how busy the machine is as much as how fast wl is. So: work is measured in
+// processor time (cpuTime, CPU_PROBE), a short hook budget that git itself missed is asked again
+// (onShortBudget), and a limit that has to be wall time grows with how slow the machine is just
+// then (onThisMac). On a quiet Mac each limit is the number written in the test.
+
+/** `fn()` and the processor time this process used for it, in ms: [result, ms]. Only for a `fn` that runs in one go. */
+export function cpuTime(fn) {
+  const from = process.cpuUsage();
+  const out = fn();
+  const { user, system } = process.cpuUsage(from);
+  return [out, (user + system) / 1000];
+}
+
+/** For a wl run by a test's own spawn: node's arguments and the environment that make it report its processor time, and `ms()`, that time (NaN when it never ended by itself). */
+export function cpuProbe() {
+  const file = path.join(tmpDir('wl-cpu-'), 'ms');
+  return {
+    args: ['--import', pathToFileURL(path.join(ROOT, 'tests', 'cpu-probe.js')).href],
+    env: { WL_TEST_CPU_FILE: file },
+    ms: () => { try { return Number(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return NaN; throw e; } },
+  };
+}
+
+// a node process that works for 150 ms of processor time: about 200 ms on a quiet Mac
+const WORK = 'const c = process.cpuUsage(); let u; do { for (let i = 0; i < 1e5; i++); u = process.cpuUsage(c); } while (u.user + u.system < 150000)';
+const QUIET_WORK_MS = 300;
+/** A wall-clock limit of `ms` on a quiet Mac, as much longer as this Mac is slower just now (ten times at most), by the slowest of three such processes. */
+export function onThisMac(ms) {
+  let slowest = 0;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    spawnSync(process.execPath, ['-e', WORK]);
+    slowest = Math.max(slowest, performance.now() - t0);
+  }
+  return Math.round(ms * Math.min(10, Math.max(1, slowest / QUIET_WORK_MS)));
+}
+
+/** Did it take less than `limit` ms of wall time, or than that limit on this Mac just now? Processor time leaves out waiting (a sleep, a lock, git); this is the check that sees it. */
+export const inTime = (ms, limit) => ms < limit || ms < onThisMac(limit);
+
+/**
+ * A hook on a short budget, for a test whose ledger is busy (another writer holds its lock). The
+ * budget is wall time from the process's start, so on a busy Mac git can miss it too, and the hook
+ * then fails before it has found the ledger: it has met no lock and written nothing (WP-15/R14).
+ * Only that answer is asked again: once on the same budget, then, only while this Mac is slow
+ * (a wl that is itself slow to start stays a failure), with more time, up to wl's own 7 s. Any
+ * other answer is returned as it is. `run(env)` runs the hook with that budget in its environment.
+ */
+export function onShortBudget(run, budgetMs = 1500) {
+  let r;
+  for (const [i, ms] of [budgetMs, budgetMs, 3000, 7000, 7000, 7000, 7000].entries()) {
+    if (i > 1 && onThisMac(1000) === 1000) break;
+    r = run({ WL_HOOK_BUDGET_MS: String(Math.max(ms, budgetMs)) });
+    if (!/git did not answer in time/.test(`${r.stdout}${r.stderr}`)) break;
+  }
+  return r;
+}
+
+/**
+ * For a test file that sweeps in its own process, in a hook's place. A sweep's ceiling counts from
+ * the process's start (lib/sweep.js), and a hook is seconds old; a test process on a busy Mac is
+ * older than the whole ceiling by its later tests, and its short sweeps then read one line. This
+ * gives every sweep the age of a hook just started: 5 s.
+ */
+export function asYoungAsAHook() {
+  process.uptime = () => 5;
 }
 
 /**

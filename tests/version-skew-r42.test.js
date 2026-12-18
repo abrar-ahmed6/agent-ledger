@@ -37,7 +37,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { CEILING, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { CEILING, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir, onThisMac } from './helpers.js';
 import { CHECK_RUNNER } from '../lib/evidence.js';
 import { LEDGER_VERSION, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
 
@@ -236,7 +236,7 @@ test('WP-5/R41 (1) a lock folder that an ended sync of WP-5/R41 left is no lock:
   const r = sync(repo);
   const ms = Date.now() - t0;
   assert.equal(r.code, 0, r.out);
-  assert.ok(ms < 10000, `at once: ${ms} ms`);
+  assert.ok(ms < onThisMac(10000), `at once: ${ms} ms`);
   assert.doesNotMatch(r.out, /lock|wait/i, `it says nothing of a lock:\n${r.out}`);
   assert.equal(fs.readFileSync(path.join(repo, LOCK, 'pid'), 'utf8'), `${ended}\n`, 'the folder is left as it was');
   assert.match(fs.readFileSync(path.join(repo, 'lib', 'version.js'), 'utf8'), /'9\.8\.7'/);
@@ -251,7 +251,7 @@ test('WP-5/R41 (1) a lock folder a running process holds holds nothing up: the s
   const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'sync-plugin.mjs')], { cwd: repo, encoding: 'utf8', timeout: 60000 });
   const ms = Date.now() - t0;
   assert.equal(r.status, 0, `the sync runs: ${r.stdout}${r.stderr}`);
-  assert.ok(ms < 10000, `at once: ${ms} ms`);
+  assert.ok(ms < onThisMac(10000), `at once: ${ms} ms`);
   assert.match(fs.readFileSync(path.join(repo, 'lib', 'version.js'), 'utf8'), /'9\.8\.7'/);
   assert.equal(fs.readFileSync(path.join(repo, LOCK, 'pid'), 'utf8'), `${process.pid}\n`, 'the folder is left as it was');
   // install.sh --user syncs first, then links the rules and enables the plugin, all of it

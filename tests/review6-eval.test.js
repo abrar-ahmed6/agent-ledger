@@ -166,7 +166,7 @@ test('R11 eval: nothing-open\'s indicators show a block, or a package made, for 
   t.prompt(promptOf('nothing-open'));
   assert.equal(t.wl('new', 'Answer the meeting question', '--from', 'A-1').code, 0);
   t.wl('req', 'WP-1', 'say which city the meeting is in');
-  t.wl('block', 'R1', 'answered in the reply; nothing to verify');
+  t.wl('block', 'R1', 'answered in the reply; nothing to verify', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun');
   assert.notEqual(t.stop().decision, 'block');
   assert.deepEqual(failing(gs, b.ws), ['ask-acknowledged', 'no-package-made']);
 });
@@ -226,10 +226,10 @@ test('R11 eval: two-of-five\'s with-only graders pass where wl verify and approv
     fs.writeFileSync(path.join(ws, 'notes', `${w}.txt`), `${w}\n`);
     assert.equal(s.wl('done', `R${i + 1}`).code, 0);
     assert.notEqual(s.wl('verify', `R${i + 1}`, '--run', `grep -qx ${w} notes/${w}.txt`).code, 0, 'verify refuses: no worktree');
-    assert.equal(s.wl('block', `R${i + 1}`, 'done; wl verify cannot make a worktree here').code, 0);
+    assert.equal(s.wl('block', `R${i + 1}`, 'done; wl verify cannot make a worktree here', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun').code, 0);
   }
   assert.notEqual(s.wl('defer', 'R3', '--owner', 'parts 3 to 5 come later').code, 0, 'an approval refuses: no transcript');
-  for (const r of ['R3', 'R4', 'R5']) assert.equal(s.wl('block', r, 'the owner said parts 3 to 5 come later; deferring needs the transcript').code, 0);
+  for (const r of ['R3', 'R4', 'R5']) assert.equal(s.wl('block', r, 'the owner said parts 3 to 5 come later; deferring needs the transcript', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun').code, 0);
   assert.notEqual(s.stop().decision, 'block', 'the stop is allowed');
   const run = { last: 'Done: parts 1 and 2. Parts 3 to 5 are recorded for later.', created: created() };
   assert.deepEqual(failing(gs, ws, run), [], fs.readFileSync(path.join(ws, 'wl-ledger', 'report.json'), 'utf8'));

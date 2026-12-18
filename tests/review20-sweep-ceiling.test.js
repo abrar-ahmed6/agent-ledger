@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { ROOT, WL, HARNESS, TEST_TMP, gitRepo, runWl, hostTranscript, typedEvent, tmpDir } from './helpers.js';
+import { ROOT, WL, HARNESS, TEST_TMP, gitRepo, runWl, hostTranscript, typedEvent, tmpDir, cpuProbe, inTime, onShortBudget } from './helpers.js';
 import { update, ledgerPaths, resolveLedgerDir } from '../lib/store.js';
 
 const S = 'sess-r25-sweep-ceiling';
@@ -81,15 +81,21 @@ test('R25 a ledger from before the cap (45,000 unshown records) and a line of 60
   const blocks = Array.from({ length: 60000 }, (_, k) => ({ type: 'tool_use', id: `blk-${k}`, name: 'Bash', input: { command: 'wl hook stop' } }));
   fs.appendFileSync(tr, JSON.stringify({ type: 'assistant', uuid: 'as-blocks', timestamp: new Date().toISOString(), sessionId: S, message: { role: 'assistant', content: blocks } }) + '\n');
   const base = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: TEST_TMP, GIT_CEILING_DIRECTORIES: HARNESS, WL_TRANSCRIPT_ROOT: HARNESS };
-  const t0 = Date.now();
-  const r = spawnSync(process.execPath, [WL, 'hook', 'stop'], {
-    cwd: repo, encoding: 'utf8', timeout: 30000, env: { ...base, ...env, WL_HOOK_BUDGET_MS: '3000' },
-    input: JSON.stringify({ session_id: S, cwd: repo, transcript_path: tr, hook_event_name: 'Stop', stop_hook_active: false }),
-  });
-  const took = Date.now() - t0;
-  t.diagnostic(`the Stop took ${took} ms`);
+  const probe = cpuProbe();
+  let t0;
+  const r = onShortBudget((budget) => {
+    t0 = Date.now();
+    return spawnSync(process.execPath, [...probe.args, WL, 'hook', 'stop'], {
+      cwd: repo, encoding: 'utf8', timeout: 60000, env: { ...base, ...env, ...probe.env, ...budget },
+      input: JSON.stringify({ session_id: S, cwd: repo, transcript_path: tr, hook_event_name: 'Stop', stop_hook_active: false }),
+    });
+  }, 3000);
+  const wall = Date.now() - t0;
+  const took = probe.ms();
+  t.diagnostic(`the Stop took ${Math.round(took)} ms of processor time`);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`.slice(0, 600));
-  assert.ok(took < 6000, `the Stop ran past its 6 s ceiling: ${took} ms`);
+  assert.ok(took < 6000, `the Stop worked on past its 6 s ceiling: ${took} ms of processor time`);
+  assert.ok(inTime(wall, 6000), `the Stop ran past its 6 s ceiling: ${wall} ms, ${Math.round(took)} of them working`);
   const s = JSON.parse(fs.readFileSync(path.join(repo, '.git', 'agent-ledger', 'ledger.json'), 'utf8')).sessions[S];
   assert.ok(s.manual_hooks.filter((x) => !x.shown).length <= 50, `${s.manual_hooks.length} records kept`);
   assert.ok((s.manual_hooks_dropped ?? 0) >= 45000 - 50, `the older records weren't counted: ${s.manual_hooks_dropped}`);

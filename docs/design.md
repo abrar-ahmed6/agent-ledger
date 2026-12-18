@@ -35,5 +35,5 @@ The plugin runs its own copy of `wl`, and a clone can put another on PATH. Two v
 ## Where to look next
 
 - `wl help`: every command.
-- `skills/work-ledger/SKILL.md` and its `reference/` pages: the rules the agent follows.
+- `skills/work-ledger/`: a minimal router and its `reference/` pages: the rules the agent follows.
 - `tests/`: the behaviour. Most files are named after the review round whose findings they reproduce.

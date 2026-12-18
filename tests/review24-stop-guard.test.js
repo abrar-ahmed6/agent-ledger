@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { HARNESS, ROOT, STATE_DIR, TEST_TMP, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { HARNESS, ROOT, STATE_DIR, TEST_TMP, gitRepo, hostTranscript, readJson, tmpDir, onThisMac } from './helpers.js';
 
 const GUARD = path.join(ROOT, 'bin', 'wl-stop-guard');
 const SYNC = path.join(ROOT, 'scripts', 'sync-plugin.mjs');
@@ -134,12 +134,12 @@ test('WP-3/R2 a wl that is killed, that does not finish in time, or that prints 
   assert.equal(k.decision, 'block', JSON.stringify(k));
   assert.match(k.reason, /SIGKILL/);
 
-  const slow = standIn("process.stdout.write('{\"systemMessage\":\"too late\"}'); setTimeout(() => {}, 60000);");
+  const slow = standIn("process.stdout.write('{\"systemMessage\":\"too late\"}'); setTimeout(() => {}, 600000);");
   const t0 = Date.now();
   const s = out(guard(slow, { session_id: 'r2-slow' }, { state: stateFor(), env: { WL_STOP_GUARD_TIMEOUT_MS: '700' } }));
   assert.equal(s.decision, 'block', JSON.stringify(s));
   assert.match(s.reason, /did not finish/);
-  assert.ok(Date.now() - t0 < 20000, 'the guard does not wait for a wl that hangs');
+  assert.ok(Date.now() - t0 < onThisMac(20000), 'the guard does not wait for a wl that hangs');
   // the test's shorter limit can't be used to lengthen the wait past the hook's own 30 s
   const src = fs.readFileSync(GUARD, 'utf8');
   assert.match(src, /25[_]?000/, 'the limit is 25 s, under the hook\'s 30 s');

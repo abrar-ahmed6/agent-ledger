@@ -1,7 +1,7 @@
 // The silent-fallback audit of lib/ (a read-only audit, 3 Dec 2026; its findings F1 to F16), tests first.
 //
-// The rule (rules/engineering.md, bullet 2.5): when the real path fails, fail loudly; never
-// substitute a made-up value, a default or a simpler path, or read "couldn't tell" as "fine".
+// The rule (rules/engineering.md, bullet 2.4; 2.5 until A-130): when the real path fails, fail
+// loudly, never substituting a made-up value, a default or a simpler path, or reading "couldn't tell" as "fine".
 //
 // WP-15/R7 (F1): lib/store.js gitCommonDir read every git failure but a timeout as "outside git"
 //   (git missing, killed, or refusing the repository), so findLedger made and trusted
@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CEILING, STATE_DIR, confirmed, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, typedEvent } from './helpers.js';
+import { CEILING, STATE_DIR, confirmed, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, typedEvent, onShortBudget } from './helpers.js';
 import { chainTail, checkChain, emptyLedger, findLedger, ledgerPaths, readLatest, readLedger, readMetrics, resolveLedgerDir, revPath, update } from '../lib/store.js';
 import { addAsk, addReq, newPackage, recordVerified, sortAsk, touchSession } from '../lib/model.js';
 import { closePackage, consequentialState, gitTree, verifyRun } from '../lib/evidence.js';
@@ -541,11 +541,10 @@ describe('WP-15/R10 F7: a holds/yields.json that can\'t be read or parsed is rep
     put(h.p, text);
     // busy: another wl holds the ledger's lock (WP-15/R14: a git that never answers no longer does it: that Stop can't find the ledger, keeps no count and leaves no yield)
     const free = holdLedgerLock(h.p.dir);
-    const hang = { WL_HOOK_BUDGET_MS: '1500' };
     let through = false;
     try {
       for (let i = 0; i < 10 && !through; i++) {
-        const r = hook(h.repo, 'stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), hang);
+        const r = onShortBudget((busy) => hook(h.repo, 'stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), busy));
         assert.equal(r.code, 0, r.stderr);
         if (i === 0) assert.match(blocked(r, 'the fixture: the first Stop'), /ledger busy/);
         through = said(r)?.decision !== 'block';

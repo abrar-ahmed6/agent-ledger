@@ -127,6 +127,22 @@ export function waitEnded(wait, { now, lastPromptAt, backgroundTasks, sessionCro
 }
 
 /**
+ * Why requirement `r`'s block has ended ('' while it holds): the owner has written since it was
+ * recorded, or answered a question (AskUserQuestion, an `answer` ask, timed by its event), in a
+ * session that held the package since, as for a wait on the owner, with no 30-minute limit
+ * (lib/model.js blockReq). A block from before the brief has no time and holds.
+ */
+export function blockEnded(L, pkg, r, w) {
+  const at = Date.parse(r.block?.at);
+  if (!Number.isFinite(at)) return '';
+  const { lastPromptAt } = heldSince(L, pkg, { at: r.block.at, on: 'owner' }, w);
+  if (lastPromptAt && at <= lastPromptAt) return 'the owner has written since it was blocked';
+  const held = holders(pkg, at);
+  const answered = L.asks.some((a) => a.source === 'answer' && !a.at_unknown && held.has(a.session) && Date.parse(a.at) >= at);
+  return answered ? 'the owner has answered since it was blocked' : '';
+}
+
+/**
  * `w` for a wait on the owner in `pkg`: their last message counts from every session that has held
  * the package since the wait began, not only from the session that stops (WP-10/R16). A wait that
  * the owner's message ended in the session that asked stays ended after a hand-off and claim, and
@@ -140,14 +156,20 @@ export function waitEnded(wait, { now, lastPromptAt, backgroundTasks, sessionCro
 function heldSince(L, pkg, wait, w) {
   const at = Date.parse(wait?.at);
   if (!Number.isFinite(at) || wait.on === 'background') return w;
-  const held = new Set([pkg.owner.session]);
-  for (const e of pkg.log ?? []) if (e.by && Date.parse(e.at) >= at) held.add(e.by);
+  const held = holders(pkg, at);
   let last = held.has(w.session) ? w.lastPromptAt ?? null : null;
   for (const s of held) {
     const t = Date.parse(L.gate[s]?.last_prompt_at);
     if (t > (last ?? -Infinity)) last = t;
   }
   return last === (w.lastPromptAt ?? null) ? w : { ...w, lastPromptAt: last };
+}
+
+/** The sessions that have held `pkg` since `at`: its owner, and every session that wrote to its log since (see heldSince). */
+function holders(pkg, at) {
+  const held = new Set([pkg.owner.session]);
+  for (const e of pkg.log ?? []) if (e.by && Date.parse(e.at) >= at) held.add(e.by);
+  return held;
 }
 
 function findReq(L, pkg, ref) {
@@ -166,7 +188,7 @@ function heldDependency(L, pkg, req, w, seen = new Set()) {
     const t = findReq(L, pkg, dep);
     if (!t || seen.has(t.ref)) continue;
     seen.add(t.ref);
-    if (t.req.state === 'blocked') return t.ref;
+    if (t.req.state === 'blocked' && !blockEnded(L, t.pkg, t.req, w)) return t.ref;
     if (t.req.state === 'waiting' && !waitEnded(t.req.wait, heldSince(L, t.pkg, t.req.wait, w))) return t.ref;
     if (!REQ_FINAL.includes(t.req.state)) {
       const deeper = heldDependency(L, t.pkg, t.req, w, seen);
@@ -401,7 +423,9 @@ export function collectItems(L, session, { now, backgroundTasks, sessionCrons, l
       }
       if (REQ_FINAL.includes(r.state)) continue;
       if (r.state === 'blocked') {
-        exempt.push({ ...base, why: r.reason });
+        const ended = blockEnded(L, pkg, r, w);
+        if (!ended) exempt.push({ ...base, why: r.reason, needs: r.block?.needs, tried: r.block?.tried });
+        else open.push({ ...base, expired: ended, needs: r.block.needs, fix: `check whether it still needs: "${clip(r.block.needs, 100)}". Resume it (wl start ${ref}), or block it again with what you tried since (wl block ${ref} "<reason>" --needs "<action>" --tried "<what you tried since>")` });
         continue;
       }
       if (r.state === 'waiting') {
@@ -444,7 +468,7 @@ function itemsHash(items) {
 }
 
 function brief(items, n = MAX_ITEMS) {
-  const s = items.slice(0, n).map((i) => `${i.ref} (${i.expired ? 'expired wait' : i.stale ? 'evidence not current' : i.state})`).join(', ');
+  const s = items.slice(0, n).map((i) => `${i.ref} (${i.expired ? (i.state === 'blocked' ? 'block to check again' : 'expired wait') : i.stale ? 'evidence not current' : i.state})`).join(', ');
   return items.length > n ? `${s}, …and ${items.length - n} more` : s;
 }
 
@@ -473,7 +497,7 @@ function allowNote(L, ctx, exempt, lastPromptAt, sessionCrons) {
     if (i.kind === 'review') parts.push(i.why === 'waiting on you' ? `waiting on you: ${i.ref}'s independent review "${clip(i.question || i.text, 60)}"` : `${i.why}: ${i.ref}'s independent review`);
     else if (i.why === 'waiting on you') parts.push(`waiting on you: ${i.ref} "${clip(i.question || i.text, 60)}"`);
     else if (i.kind === 'req' && i.state === 'waiting') parts.push(`${i.why}: ${i.ref}`);
-    else if (i.state === 'blocked') parts.push(`blocked: ${i.ref} (${clip(i.why, 60)})`);
+    else if (i.state === 'blocked') parts.push(`blocked: ${i.ref} (${clip(i.why, 60)}${i.needs ? `; needs: ${clip(i.needs, 80)}; tried: ${clip(i.tried, 60)}` : ''})`);
     else if (i.state === 'handoff') parts.push(`handed off, not claimed yet: ${i.ref} (${openCount(L.packages.find((p) => p.id === i.ref))} open)`);
     else if (i.state === 'paused') {
       const pkg = L.packages.find((p) => p.id === i.ref);
@@ -672,9 +696,20 @@ function blockDecision(L, ctx, g, open, hash, stopHookActive, wl) {
   L.counters.blocks += 1;
   glog(L, ctx, `gate.block ${open.map((i) => i.ref).join(',')}`);
   const lines = [`wl: this session still has ${open.length} open item${open.length === 1 ? '' : 's'}. Finish them, or record why they can't be finished yet, then stop.`];
-  for (const i of open.slice(0, MAX_ITEMS)) lines.push(itemLine(i, wl));
-  if (open.length > MAX_ITEMS) lines.push(`…and ${open.length - MAX_ITEMS} more (${wl} status)`);
-  lines.push(`Stuck on one? ${wl} block <ref> "<reason>". Need the owner? ${wl} wait <ref> "<question>", then ask it.`);
+  // ended blocks share one line, so a message that ends several asks for one look, not a line each
+  const ended = open.filter((i) => i.kind === 'req' && i.state === 'blocked' && i.expired);
+  const rest = open.filter((i) => !ended.includes(i));
+  const shown = rest.slice(0, ended.length ? MAX_ITEMS - 1 : MAX_ITEMS);
+  for (const i of shown) lines.push(itemLine(i, wl));
+  if (ended.length) {
+    const cause = (i) => i.expired.replace(/ since it was blocked$/, ' since');
+    const causes = [...new Set(ended.map(cause))];
+    const head = causes.length === 1 ? `(${causes[0]})` : '(the causes differ)';
+    const each = (i) => `${i.ref}${causes.length === 1 ? '' : ` (${cause(i)})`} needs "${clip(i.needs, 60)}"`;
+    lines.push(`• ${ended.length === 1 ? 'a block' : `${ended.length} blocks`} to check again ${head}: ${ended.map(each).join('; ')} → for each, if it is done resume it (${wl} start <ref>), else block it again with what you tried since (${wl} block <ref> "<reason>" --needs "<action>" --tried "<what you tried since>")`);
+  }
+  if (rest.length > shown.length) lines.push(`…and ${rest.length - shown.length} more (${wl} status)`);
+  lines.push(`Stuck on one? ${wl} block <ref> "<reason>" --needs "<action>" --tried "<what you tried>". Need the owner? ${wl} wait <ref> "<question>", then ask it.`);
   const lp = g.last_prompt_at ? Date.parse(g.last_prompt_at) : 0;
   const queued = L.packages.filter((p) => p.owner.session === ctx.session && p.state === 'queued' && Date.parse(p.created) > lp);
   if (queued.length) lines.push(`Queued this turn without starting: ${queued.map((p) => `${p.id} "${clip(p.title, 50)}" (why: ${clip(p.why_queued, 60)})`).join('; ')}.`);

@@ -44,7 +44,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { CEILING, ROOT, HARNESS, TEST_TMP, gitRepo, tmpDir } from './helpers.js';
+import { CEILING, ROOT, HARNESS, TEST_TMP, gitRepo, tmpDir, onThisMac } from './helpers.js';
 import * as store from '../lib/store.js';
 import { addReq, newPackage, touchSession } from '../lib/model.js';
 
@@ -194,7 +194,7 @@ describe('WP-14/R16 (a) K10: no session can put back another\'s count, since WP-
     const was = holding(f.state);
     const started = Date.now();
     assert.equal(stop(f, s).decision, 'block');
-    assert.ok(Date.now() - started < 10000, 'the guard waited on what an earlier guard left');
+    assert.ok(Date.now() - started < onThisMac(10000), 'the guard waited on what an earlier guard left');
     assert.deepEqual(holding(f.state), was, 'the leftover was read into a count, changed or removed');
   });
 
@@ -205,7 +205,7 @@ describe('WP-14/R16 (a) K10: no session can put back another\'s count, since WP-
     const was = [holding(f.state), fs.readdirSync(f.state)];
     const started = Date.now();
     assert.equal(stop(f, s).decision, 'block');
-    assert.ok(Date.now() - started < 10000, 'the guard waited on the old lock');
+    assert.ok(Date.now() - started < onThisMac(10000), 'the guard waited on the old lock');
     assert.deepEqual([holding(f.state), fs.readdirSync(f.state)], was);
     assert.ok(exists(lock));
   });

@@ -48,7 +48,7 @@ test('full lifecycle with a log entry for every mutation', () => {
   assert.ok(pkg.requirements[0].done_at);
   recordVerified(L, ctx(), 'R1', { how: 'tested', by: S1, at: '', run: { cmd: 'node --test', exit: 0 } }, { satisfies: true });
   assert.equal(pkg.requirements[0].state, 'verified');
-  blockReq(L, ctx(), 'R2', 'needs the API spec');
+  blockReq(L, ctx(), 'R2', 'needs the API spec', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   assert.equal(pkg.requirements[1].state, 'blocked');
   assert.equal(pkg.requirements[1].reason, 'needs the API spec');
   transition(L, ctx(), 'R2', 'start');
@@ -97,7 +97,7 @@ test('invalid transitions throw with a helpful message', () => {
   transition(L, ctx(), 'R1', 'done');
   recordVerified(L, ctx(), 'R1', { how: 'inspected', by: S1, what: 'x' }, { satisfies: true });
   assert.throws(() => transition(L, ctx(), 'R1', 'done'), /already verified.*wl start R1/s);
-  assert.throws(() => blockReq(L, ctx(), 'R1', 'x'), /verified/);
+  assert.throws(() => blockReq(L, ctx(), 'R1', 'no access to it', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' }), /verified/);
   assert.throws(() => transition(L, ctx(), 'R9', 'start'), /no R9 in WP-1/);
   assert.throws(() => transition(L, ctx(), 'WP-7/R1', 'start'), /no package WP-7/);
   assert.throws(() => addReq(L, ctx(), 'WP-1', { text: '' }), /needs the requirement text/);

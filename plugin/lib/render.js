@@ -2,7 +2,7 @@
 // context, wl render --md, the review brief (wl render --review) and wl stats.
 import fs from 'node:fs';
 import { clip, short, isAlive, predecessorsOf, approvalText, PKG_OPEN, REQ_FINAL, ASK_OPEN, OWNER_SOURCES, evidenceLabel, iso, shaOf } from './model.js';
-import { satisfiedEvidence, reconciliation, evidenceProblem, passProof, checkTerms, shortfall, toolsText, toolsFrom, snapshotId, changedFiles, changedLines, reviewRules, REVIEW_RULES, EVAL_SCRIPTS } from './evidence.js';
+import { satisfiedEvidence, attemptsNote, reconciliation, evidenceProblem, passProof, checkTerms, shortfall, toolsText, toolsFrom, snapshotId, changedFiles, changedLines, sizeLine, reviewRules, REVIEW_RULES, EVAL_SCRIPTS } from './evidence.js';
 import { consequentialWhy, coveringReview, reviewProblem, WAIT_MS } from './gate.js';
 import { askStatus, contentWords } from './classify.js';
 import { mask } from './mask.js';
@@ -24,6 +24,7 @@ const tailOf = (s, n) => { const t = clip(s, Infinity); return t.length > n ? `�
 /** How far an ask's words can be trusted: flagged, unconfirmed (hook input only) or confirmed. */
 export function askMark(a) {
   if (a.flag) return ` [can't authorise: ${a.flag}]`;
+  if (a.attribution === 'note-prefix') return ' [visible only: note-shaped prefix, attribution uncertain; cannot authorise]';
   if (!a.confirmed && (a.capture === 'hook' || a.capture === 'answer')) return ' (unconfirmed)';
   return '';
 }
@@ -51,14 +52,19 @@ function sessionInfo(L, sid, now) {
   return { seen: ago(Date.parse(s.last_seen), now), alive: s.pid ? isAlive(s.pid, s.pid_start) : null };
 }
 
+/** A block's brief after its reason (lib/model.js blockReq); a block from before the brief has none. */
+const blockBrief = (r) => (r.block ? `; needs: ${clip(r.block.needs, 60)}; tried: ${clip(r.block.tried, 40)}` : '');
+
 function reqSuffix(r) {
-  if (r.state === 'waiting') return ` — waiting on ${r.wait?.on}: ${clip(r.wait?.question || r.wait?.job, 60)}`;
-  if (r.state === 'blocked') return ` — blocked: ${clip(r.reason, 60)}`;
+  const tries = attemptsNote(r);
+  const more = tries ? ` · ${tries}` : '';
+  if (r.state === 'waiting') return ` — waiting on ${r.wait?.on}: ${clip(r.wait?.question || r.wait?.job, 60)}${more}`;
+  if (r.state === 'blocked') return ` — blocked: ${clip(r.reason, 60)}${blockBrief(r)}${more}`;
   if (['deferred', 'cancelled'].includes(r.state) && r.owner_quote) return ` — owner: "${clip(r.owner_quote, 50)}"`;
   const ev = satisfiedEvidence(r);
   if (r.state === 'verified' && ev) return ` · ${evidenceLabel(ev)}`;
-  if (r.blocked_by?.length) return ` (after ${r.blocked_by.join(', ')})`;
-  return '';
+  if (r.blocked_by?.length) return ` (after ${r.blocked_by.join(', ')})${more}`;
+  return more;
 }
 
 /** Full ref of a blocked_by entry of a requirement in `pkg` ("R1" there, or "WP-2/R1"). */
@@ -260,8 +266,8 @@ export function catchUp(L, session, now = Date.now()) {
         // the owner has answered: the item is the agent's to resume, not a question still open
         if (live) running.push(`${ref} ${ENDED}, to resume: ${clip(r.text, 40)}${w}`);
       } else if (r.state === 'waiting') needs.push(`${ref} waiting on you${expiredMark(r.wait, now)}: "${clip(r.wait?.question || r.text, 60)}"${w}`);
-      // a block whose reason names the owner: an owner question becomes one once its wait has run out
-      else if (r.state === 'blocked' && /owner/i.test(String(r.reason ?? ''))) blocked.push(`${ref} blocked: ${clip(r.reason, 70)}${w}`);
+      // a block whose reason or brief names the owner: an owner question becomes one once its wait has run out
+      else if (r.state === 'blocked' && /owner/i.test(`${r.reason ?? ''} ${r.block?.needs ?? ''}`)) blocked.push(`${ref} blocked: ${clip(r.reason, 70)}${r.block ? `; needs: ${clip(r.block.needs, 60)}; tried: ${clip(r.block.tried, 40)}` : ''}${w}`);
       else if (r.state === 'doing' && live) running.push(`${ref} doing: ${clip(r.text, 60)}${w}`);
     }
   }
@@ -324,7 +330,7 @@ export function statusText(L, session, { all = false, stale = [], now = Date.now
   }
   if (otherAsks.length) {
     out.push('', 'Open asks (other sessions):');
-    for (const a of otherAsks) out.push(`  ${a.id} ${a.status.padEnd(9)} "${clip(a.text, 60)}" (session ${short(a.session)}, ${ago(Date.parse(a.at), now)})`);
+    for (const a of otherAsks) out.push(`  ${a.id} ${a.status.padEnd(9)} "${clip(a.text, 60)}" (session ${short(a.session)}, ${ago(Date.parse(a.at), now)})${askMark(a)}`);
   }
   const pkgs = L.packages.filter((p) => all || PKG_OPEN.includes(p.state));
   const mine = pkgs.filter((p) => p.owner.session === session);
@@ -421,7 +427,7 @@ export function statusJson(L, session, { all = false, stale = [], ledgerPath = '
   const held = holdsUp(L);
   return {
     ledger: ledgerPath, rev: L.rev, session,
-    asks: L.asks.filter((a) => ASK_OPEN.includes(a.status)).map((a) => ({ id: a.id, session: a.session, status: a.status, source: a.source, at: a.at, text: a.text, wait: a.wait ?? null })),
+    asks: L.asks.filter((a) => ASK_OPEN.includes(a.status)).map((a) => ({ id: a.id, session: a.session, status: a.status, source: a.source, at: a.at, text: a.text, wait: a.wait ?? null, attribution: a.attribution ?? null })),
     packages: L.packages.filter((p) => all || PKG_OPEN.includes(p.state)).map((p) => {
       // consequential: the agent's flag, the gate's own files it changes (paths), or why wl can't tell (unknown); WP-2/R10
       const st = states?.get(p.id) ?? null;
@@ -430,7 +436,7 @@ export function statusJson(L, session, { all = false, stale = [], ledgerPath = '
         id: p.id, title: p.title, state: p.state, owner: p.owner, mine: p.owner.session === session, consequential: cons,
         consequential_why: { flag: !!p.consequential, paths: st?.paths ?? [], unknown: st?.unknown ?? null },
         review: cons ? reviewJson(p, st) : null,
-        requirements: p.requirements.map((r) => ({ id: r.id, text: r.text, mandatory: r.mandatory, state: r.state, check: r.check, min_tests: r.min_tests ?? null, expect: r.expect ?? null, not: r.not ?? null, keep: r.keep ?? null, blocked_by: r.blocked_by, holds_up: heldBy(held, p, r), wait: r.wait, reason: r.reason, evidence: r.evidence.length, verified_by: satisfiedEvidence(r)?.how ?? null })),
+        requirements: p.requirements.map((r) => ({ id: r.id, text: r.text, mandatory: r.mandatory, state: r.state, check: r.check, min_tests: r.min_tests ?? null, expect: r.expect ?? null, not: r.not ?? null, keep: r.keep ?? null, blocked_by: r.blocked_by, holds_up: heldBy(held, p, r), wait: r.wait, reason: r.reason, block: r.state === 'blocked' ? r.block ?? null : null, evidence: r.evidence.length, verified_by: satisfiedEvidence(r)?.how ?? null })),
       };
     }),
     stale,
@@ -482,7 +488,7 @@ export function sessionContext(L, session, { moved = [], source = 'startup', sta
     sections.push(lines.join('\n'));
   }
   const otherAsks = asks.filter((a) => a.session !== session);
-  if (otherAsks.length) sections.push(`Open asks in other sessions: ${otherAsks.slice(0, 5).map((a) => `${a.id} "${clip(a.text, 40)}" (${short(a.session)})`).join('; ')}`);
+  if (otherAsks.length) sections.push(`Open asks in other sessions: ${otherAsks.slice(0, 5).map((a) => `${a.id} "${clip(a.text, 40)}" (${short(a.session)})${askMark(a)}`).join('; ')}`);
   if (acks.length) sections.push(`Acknowledged without a package in the last 24 h (if any of it is still wanted, record it: ${wl} new "<title>" --from A-n): ${acks.slice(0, 5).map((a) => `${a.id} "${clip(a.text, 40)}" (${clip(a.note, 60)})`).join('; ')}`);
   const handoffs = live.filter((p) => p.state === 'handoff' && p.owner.session !== session);
   if (handoffs.length) {
@@ -511,7 +517,7 @@ export function renderMd(L, { current = null, now = Date.now(), states = null } 
   const asks = L.asks.filter((a) => ASK_OPEN.includes(a.status));
   if (asks.length) {
     out.push('', '## Open asks', '');
-    for (const a of asks) out.push(`- ${a.id} (${a.status}, session ${short(a.session)}): ${clip(a.text, 120)}`);
+    for (const a of asks) out.push(`- ${a.id} (${a.status}, session ${short(a.session)}): ${clip(a.text, 120)}${askMark(a)}`);
   }
   for (const p of L.packages) {
     out.push('', `## ${p.id} "${clip(p.title, 80)}" (${p.state})`, '');
@@ -909,7 +915,10 @@ export function reviewBrief(L, pkg, { current = null, now = Date.now(), conseque
   if (snap?.raw.length) change.push(`- A byte conversion applies here (${snap.risks.join('; ')}), so the snapshot also covers the listed files' bytes on disk.`);
   if (cons) change.push(`- Consequential: ${briefWhy(pkg, st)}`);
   // the files it changed since its base, marked (WP-5/R9): as the close table lists them
-  const [first, ...more] = changedLines(changedFiles(pkg, current, st), { code, indent: '  ' });
+  const changed = changedFiles(pkg, current, st);
+  const size = sizeLine(changed, { code });
+  if (size) change.push(`- ${size}. Weigh it against what the asks need: code they don't need is a finding.`);
+  const [first, ...more] = changedLines(changed, { code, indent: '  ' });
   change.push(`- ${first}`, ...more);
   sections.push(change);
   return sections.map((s) => s.join('\n')).join('\n\n') + '\n';

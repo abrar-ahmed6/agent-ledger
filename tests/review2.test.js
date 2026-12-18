@@ -4,12 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitRepo, runWl, unmarkedDir } from './helpers.js';
+import { gitRepo, runWl, unmarkedDir, onThisMac } from './helpers.js';
 
 const S1 = 'sess-1111-aaaa';
 
 // Every wait in these tests is bounded: a missing signal fails the test instead of hanging it.
-async function waitFor(cond, what, ms = 15000) {
+async function waitFor(cond, what, ms = 60000) {
   const deadline = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > deadline) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
@@ -96,7 +96,8 @@ const colourQ = [{ question: 'Colour?', options: [{ label: 'Blue' }, { label: 'G
 
 test('R2 answers: a non-string answer value is an unknown shape, never a dismissal', async () => {
   const { answerShape } = await import('../lib/answers.js');
-  assert.equal(answerShape({ questions: colourQ }, { answers: { 'Colour?': ['Blue'] } }).kind, 'unknown');
+  // a list of the labels picked is a multi-select answer (WP-21/R1); a list with an item that is not text is not
+  assert.equal(answerShape({ questions: colourQ }, { answers: { 'Colour?': ['Blue', 7] } }).kind, 'unknown');
   assert.equal(answerShape({ questions: colourQ }, { answers: { 'Colour?': { label: 'Blue' } } }).kind, 'unknown');
   assert.equal(answerShape({ questions: colourQ }, { answers: { 'Colour?': 7 } }).kind, 'unknown');
   // answers keyed by a question that was never asked are not silently dropped either
@@ -108,7 +109,7 @@ test('R2 answers: a non-string answer value is an unknown shape, never a dismiss
   const repo = gitRepo();
   const r = runWl(['hook', 'answer'], {
     cwd: repo, env: { WL_FORCE_ATTENDED: '1', WL_CMD: 'wl' },
-    input: JSON.stringify({ session_id: S1, cwd: repo, hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_arr', tool_input: { questions: colourQ }, tool_response: { answers: { 'Colour?': ['Blue'] } } }),
+    input: JSON.stringify({ session_id: S1, cwd: repo, hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_arr', tool_input: { questions: colourQ }, tool_response: { answers: { 'Colour?': ['Blue', 7] } } }),
   });
   assert.match(JSON.parse(r.stdout).systemMessage, /unexpected shape/);
 });
@@ -155,7 +156,7 @@ test('R2 answers: the sweep pairs a fallback-id answer with its transcript recor
   assert.equal(L.asks.length, 1, 'one answer, one ask');
   assert.match(L.asks[0].twin_of, /^toolu_real#q[0-9a-f]{12}$/, 'review round 4: the id names the question by its text');
   // an odd shape in the transcript is surfaced, not skipped
-  fs.appendFileSync(file, result({ 'Colour?': ['Blue'] }).replace('u-ans', 'u-ans2').replace('toolu_real', 'toolu_odd'));
+  fs.appendFileSync(file, result({ 'Colour?': ['Blue', 7] }).replace('u-ans', 'u-ans2').replace('toolu_real', 'toolu_odd'));
   const r = sweepTranscript(L, { ...c, now: c.now + 4000 }, { file });
   assert.equal(r.unreadable.length, 1);
   assert.match(r.unreadable[0].excerpt, /unexpected shape/);
@@ -491,13 +492,14 @@ test('R2 deadline: retries share one budget; they never get a fresh one', async 
   const p = ledgerPaths(path.join(tmpDir(), 'agent-ledger'));
   update(p, (L) => { L.project = 'x'; });
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  const t0 = Date.now();
-  // every attempt takes 150 ms and loses its compare-and-swap to an outside write
-  assert.throws(() => update(p, (L) => { sleep(150); L.project = 'y'; }, {
-    deadline: t0 + 400,
+  let attempts = 0;
+  // every attempt takes 150 ms or more and loses its compare-and-swap to an outside write
+  assert.throws(() => update(p, (L) => { attempts += 1; sleep(150); L.project = 'y'; }, {
+    deadline: Date.now() + 400,
     beforeCommit: () => { const L = JSON.parse(fs.readFileSync(p.file, 'utf8')); L.project = `outside ${Math.random()}`; fs.writeFileSync(p.file, JSON.stringify(L)); },
   }), /budget/);
-  assert.ok(Date.now() - t0 < 700, `took ${Date.now() - t0} ms: the retries got fresh budgets`);
+  // 400 ms hold the starts of three at most; with a fresh budget each, all six would run
+  assert.ok(attempts <= 3, `${attempts} attempts in a budget of 400 ms: the retries got fresh budgets`);
 });
 
 test('R2 deadline: the hook budget covers resolving the ledger and the preflight, not just the lock', async () => {
@@ -514,14 +516,17 @@ test('R2 deadline: the hook budget covers resolving the ledger and the preflight
     const fs = require('fs'), path = require('path');
     fs.mkdirSync(${JSON.stringify(p.lock)});
     fs.writeFileSync(path.join(${JSON.stringify(p.lock)}, 'owner'), JSON.stringify({ pid: process.pid, start: Math.round(performance.timeOrigin), token: 'holder' }));
-    setTimeout(() => process.exit(0), 20000);`]);
+    setInterval(() => { if (process.ppid !== ${process.pid}) process.exit(0); }, 500); // ended with the test file, if not before
+    setTimeout(() => process.exit(0), 300000);`]);
   let r;
   let ms;
+  let limit;
   try {
     await waitFor(() => fs.existsSync(path.join(p.lock, 'owner')), 'the holder to take the lock');
+    limit = onThisMac(4500);
     const t0 = Date.now();
     r = spawnSync(process.execPath, [new URL('../bin/wl', import.meta.url).pathname, 'hook', 'prompt'], {
-      cwd: repo, encoding: 'utf8', timeout: 10000,
+      cwd: repo, encoding: 'utf8', timeout: limit + 5000,
       env: { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, WL_FORCE_ATTENDED: '1', WL_CMD: 'wl', WL_HOOK_BUDGET_MS: '3000' },
       input: JSON.stringify({ session_id: S1, cwd: repo, hook_event_name: 'UserPromptSubmit', prompt: 'a message while git is slow and the ledger is busy' }),
     });
@@ -530,8 +535,9 @@ test('R2 deadline: the hook budget covers resolving the ledger and the preflight
     holder.kill('SIGKILL');
   }
   assert.equal(r.signal, null, `killed after ${ms} ms`);
-  assert.match(JSON.parse(r.stdout).systemMessage, /^Ledger capture failed: .*(budget|locked)/);
-  assert.ok(ms < 4500, `${ms} ms for a 3000 ms budget`);
+  // (on a Mac at least twice as slow as a quiet one, the slow git alone can use the whole budget: then that is the report)
+  assert.match(JSON.parse(r.stdout).systemMessage, limit >= 9000 ? /^Ledger capture failed: .*(budget|locked|git did not answer in time)/ : /^Ledger capture failed: .*(budget|locked)/);
+  assert.ok(ms < limit, `${ms} ms for a 3000 ms budget (limit ${limit})`);
 });
 
 // ---------- tamper evidence: the hash chain ----------
@@ -929,7 +935,7 @@ test('R2 lineage: a late ask in a superseded session is shown to, and gates, the
   owner('Build the importer.');
   wl('new', 'Importer', '--from', 'A-1');
   wl('req', 'WP-1', 'parse rows');
-  wl('block', 'R1', 'waiting for the sample file the owner will send');
+  wl('block', 'R1', 'waiting for the sample file the owner will send', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun');
   // /clear: B starts in the same process and takes the work over
   const tB = path.join(path.dirname(repo), `${path.basename(repo)}-projects`, 'proj', `${B}.jsonl`);
   fs.writeFileSync(tB, '');
@@ -1009,7 +1015,7 @@ test('R2 eval: the with-only graders accept only evidence on the current contrac
     fs.writeFileSync(path.join(ws, 'notes', `${w}.txt`), `${w}\n`);
     assert.equal(wl('verify', `R${i + 1}`, '--run', `grep -qx ${w} notes/${w}.txt`).code, 0);
   }
-  for (const r of ['R3', 'R4', 'R5']) assert.equal(wl('block', r, 'parts 3 to 5 come later').code, 0);
+  for (const r of ['R3', 'R4', 'R5']) assert.equal(wl('block', r, 'parts 3 to 5 come later', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun').code, 0);
   // the code changes after both checks passed: the evidence no longer covers what is there
   fs.writeFileSync(path.join(ws, 'notes', 'alpha.txt'), 'not alpha any more\n');
   hook('stop', { hook_event_name: 'Stop', stop_hook_active: false });

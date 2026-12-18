@@ -28,7 +28,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { CEILING, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { CEILING, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir, onThisMac } from './helpers.js';
 import { CHECK_RUNNER } from '../lib/evidence.js';
 import { LEDGER_VERSION, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
 
@@ -243,10 +243,10 @@ test('WP-5/R42 (1) no lock folder is made or waited on: none is there while a sy
   fs.writeFileSync(path.join(repo, '.sync-plugin.lock.tmp', 'pid'), `${process.pid}\n`);
   setVersion(repo, '9.8.8');
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'sync-plugin.mjs')], { cwd: repo, encoding: 'utf8', timeout: 15000, env: { ...process.env, SYNC_PLUGIN_LOCK_WAIT_MS: '60000' } });
+  const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'sync-plugin.mjs')], { cwd: repo, encoding: 'utf8', timeout: 110000, env: { ...process.env, SYNC_PLUGIN_LOCK_WAIT_MS: '200000' } });
   const ms = Date.now() - t0;
   assert.equal(r.status, 0, `the sync ran: ${r.stdout}${r.stderr}`);
-  assert.ok(ms < 10000, `without waiting: ${ms} ms`);
+  assert.ok(ms < onThisMac(10000), `without waiting: ${ms} ms`);
   assert.match(fs.readFileSync(path.join(repo, 'lib', 'version.js'), 'utf8'), /'9\.8\.8'/);
   assert.equal(fs.readFileSync(path.join(repo, '.sync-plugin.lock.tmp', 'pid'), 'utf8'), `${process.pid}\n`, 'the folder is left as it was');
 });

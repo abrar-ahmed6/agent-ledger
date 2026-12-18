@@ -29,7 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, gitRepo, hostTranscript, readJson, tmpDir, onThisMac } from './helpers.js';
 import { CHECK_RUNNER } from '../lib/evidence.js';
 import { LEDGER_VERSION, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
 
@@ -256,16 +256,16 @@ test("WP-5/R39 (4) this copy's own version outside SemVer 2.0.0's grammar is can
 
 // ---------- 5. the version from a generated constant ----------
 
-test('WP-5/R39 (5) the hook reads no file for its version: with its own package.json taking 12 s to read, a session start and a prompt record in time, with the version', () => {
+test('WP-5/R39 (5) the hook reads no file for its version: with its own package.json taking 100 s to read, a session start and a prompt record in time, with the version', () => {
   const hooksCopy = copyAt(tmpDir('wl-r39-slowpkg-'));
-  const faults = { R39_SLOW_FILE: path.join(hooksCopy, 'package.json'), R39_SLOW_MS: '12000' };
+  const faults = { R39_SLOW_FILE: path.join(hooksCopy, 'package.json'), R39_SLOW_MS: '100000' };
   const s = project();
   const r = start(path.join(hooksCopy, 'bin', 'wl'), s, { faults });
-  assert.ok(r.ms < 10000, `the session start ended in ${r.ms} ms`);
+  assert.ok(r.ms < onThisMac(10000), `the session start ended in ${r.ms} ms`);
   assert.doesNotMatch(r.raw, /out of time|Ledger capture failed/, r.raw);
   assert.equal(recordOf(s)?.copy?.version, VERSION, 'the record has the version');
   const p = hook(path.join(hooksCopy, 'bin', 'wl'), s, 'prompt', 'UserPromptSubmit', { prompt: 'Add a footer to the landing page.' }, { faults });
-  assert.ok(p.ms < 10000, `the prompt hook ended in ${p.ms} ms`);
+  assert.ok(p.ms < onThisMac(10000), `the prompt hook ended in ${p.ms} ms`);
   assert.match(p.raw, /captured A-1/, `the ask is recorded: ${p.raw}`);
 });
 

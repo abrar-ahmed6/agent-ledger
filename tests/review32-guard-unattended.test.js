@@ -137,7 +137,7 @@ test('WP-8/R13: an unattended Write anywhere else stays silent and leaves no met
     for (const [tool, input] of [
       ['Write', { file_path: path.join(h.repo, 'lib', 'new.js'), content: '' }],
       ['Edit', { file_path: path.join(h.repo, 'README.md'), old_string: 'a', new_string: 'b' }],
-      ['Write', { file_path: path.join(h.repo, '.git', 'config'), content: '' }],
+      ['Write', { file_path: path.join(h.repo, '.git', 'info', 'exclude'), content: '' }],
       ['Write', { file_path: path.join(h.repo, '.git', 'agent-ledger.md'), content: '' }], // a name that only starts like it
       ['Write', { file_path: path.join(h.repo, 'docs', 'agent-ledger', 'notes.md'), content: '' }], // past the fast path, and still no ledger
       ['NotebookEdit', { notebook_path: path.join(h.repo, 'a.ipynb'), new_source: '' }],

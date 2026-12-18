@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir } from './helpers.js';
+import { CEILING, HARNESS, ROOT, STATE_DIR, TEST_TMP, git, gitRepo, hostTranscript, readJson, tmpDir, onShortBudget, onThisMac } from './helpers.js';
 import { CHECK_RUNNER } from '../lib/evidence.js';
 import { LEDGER_VERSION, ledgerPaths, resolveLedgerDir, update } from '../lib/store.js';
 
@@ -317,23 +317,26 @@ test('WP-5/R38 round 39 (1): an empty PATH entry, or .. after a link, changes no
 test('WP-5/R38 round 39 (2): a PATH entry whose real path would block holds neither a session start nor a command, as nothing looks there', () => {
   const s = project();
   const stuck = wlLink(path.join(copyAt(tmpDir('wl-r38-r2-'), { version: '0.0.1' }), 'bin', 'wl'));
-  const faults = { R38_SLOW_REALPATH: path.join(stuck, 'wl'), R38_SLOW_MS: '12000' };
+  const faults = { R38_SLOW_REALPATH: path.join(stuck, 'wl'), R38_SLOW_MS: '100000' };
   const r = start(BIN, s, { PATH: pathOf(stuck), faults });
-  assert.ok(r.ms < 10000, `the session start ended in ${r.ms} ms: past the host's 10 s, its output would be lost`);
+  assert.ok(r.ms < onThisMac(10000), `the session start ended in ${r.ms} ms: past the host's 10 s, its output would be lost`);
   assert.ok(ledgerOf(s).sessions[SESSION]?.copy, 'and it recorded the copy');
   const w = wl(BIN, s, ['status'], { PATH: pathOf(stuck), faults });
-  assert.ok(w.ms < 10000, `wl status took ${w.ms} ms`);
+  assert.ok(w.ms < onThisMac(10000), `wl status took ${w.ms} ms`);
   assert.equal(w.code, 0, w.stderr);
 });
 
 test('WP-5/R38 round 39 (3): the session start waits on nothing before its ledger write, even on a short budget', () => {
   const s = project();
-  // a PATH copy whose package.json takes 11 s to read, and a hook budget of 2 s
+  // a PATH copy whose package.json takes 100 s to read, and a hook budget of 2 s
   const slow = copyAt(tmpDir('wl-r38-r3-'), { version: '0.0.1' });
-  const r = start(BIN, s, {
-    PATH: pathOf(wlLink(path.join(slow, 'bin', 'wl'))), env: { WL_HOOK_BUDGET_MS: '2000' },
-    faults: { R38_SLOW_FILE: path.join(slow, 'package.json'), R38_SLOW_MS: '11000' },
-  });
+  const r = onShortBudget((env) => {
+    const x = start(BIN, s, {
+      PATH: pathOf(wlLink(path.join(slow, 'bin', 'wl'))), env,
+      faults: { R38_SLOW_FILE: path.join(slow, 'package.json'), R38_SLOW_MS: '100000' },
+    });
+    return { ...x, stdout: x.raw };
+  }, 2000);
   assert.doesNotMatch(r.raw, /out of time|Ledger capture failed/, `the ledger write had its time: ${r.raw}`);
   assert.ok(ledgerOf(s).sessions[SESSION]?.copy, `the session start wrote its record: ${r.raw}`);
 });

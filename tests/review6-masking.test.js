@@ -11,7 +11,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import * as evidence from '../lib/evidence.js';
 import * as masking from '../lib/mask.js';
-import { gitRepo, runWl, tmpDir } from './helpers.js';
+import { gitRepo, runWl, tmpDir, cpuTime } from './helpers.js';
 
 const { mask, maskCut, MASKED } = masking;
 
@@ -81,21 +81,20 @@ test('R12 masking: masking takes linear time on long runs of dots, dashes and re
     ['a key repeated in one word', 'tokenx'.repeat(MB / 6), true],
     ['keys and dashes, then a stop', `${'token-'.repeat(MB / 6)}!`, false],
   ];
-  const timed = (fn) => { const t0 = performance.now(); const out = fn(); return [out, performance.now() - t0]; };
   for (const [what, run, gap] of runs) {
-    const [masked, ms] = timed(() => mask(run, Infinity));
+    const [masked, ms] = cpuTime(() => mask(run, Infinity));
     assert.equal(masked, run, `${what}: nothing in it is a secret`);
     assert.ok(ms < 5000, `${what}: mask took ${Math.round(ms)} ms`);
     // maskCut scans the same run with the open-quote and gap patterns
     const text = `start\n${run}\nmore`;
-    const [cut, cutMs] = timed(() => maskCut(text));
+    const [cut, cutMs] = cpuTime(() => maskCut(text));
     assert.equal(cut, gap ? 'start\n'.length : text.length - 'more'.length, what);
     assert.ok(cutMs < 5000, `${what}: maskCut took ${Math.round(cutMs)} ms`);
   }
   // the whole tail of such an output, kept and masked (each line is under the 1 MiB line limit)
   const file = path.join(tmpDir(), 'runs.log');
   fs.writeFileSync(file, `${runs.map(([, r]) => `${r.slice(-0.9 * MB)}\nshort line`).join('\n')}\nend token=hunter2\n`);
-  const [tail, tailMs] = timed(() => evidence.maskedTail(file));
+  const [tail, tailMs] = cpuTime(() => evidence.maskedTail(file));
   assert.ok(tail.endsWith(`\nshort line\nend token=${MASKED}\n`), tail.slice(-80));
   assert.ok(tailMs < 10000, `maskedTail took ${Math.round(tailMs)} ms`);
 });

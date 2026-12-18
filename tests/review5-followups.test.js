@@ -9,7 +9,7 @@ import { stopFailure } from '../lib/hooks.js';
 import { mask, MASKED } from '../lib/mask.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitRepo, runWl } from './helpers.js';
+import { gitRepo, runWl, onShortBudget } from './helpers.js';
 
 const coded = (code, message) => Object.assign(new WlError(message), { code });
 
@@ -123,7 +123,7 @@ import { spawn } from 'node:child_process';
 import { ledgerPaths } from '../lib/store.js';
 import { hostTranscript, typedEvent } from './helpers.js';
 
-const waitUntil = async (cond, what, ms = 10000) => {
+const waitUntil = async (cond, what, ms = 60000) => {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
@@ -143,12 +143,11 @@ test('review P2-A: a busy-ledger Stop the repeat guard lets through is shown to 
   const p = ledgerPaths(path.join(repo, '.git', 'agent-ledger'));
   const store = new URL('../lib/store.js', import.meta.url).href;
   const holder = spawn(process.execPath, ['--input-type=module', '-e',
-    `const { update, ledgerPaths } = await import(${JSON.stringify(store)}); update(ledgerPaths(${JSON.stringify(p.dir)}), () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); });`]);
+    `const { update, ledgerPaths } = await import(${JSON.stringify(store)}); update(ledgerPaths(${JSON.stringify(p.dir)}), () => { for (let i = 0; i < 600 && process.ppid === ${process.pid}; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); });`]);
   const exited = new Promise((resolve) => holder.on('exit', resolve));
   try {
     await waitUntil(() => fs.existsSync(p.lock), 'the other writer to take the lock');
-    const busy = { WL_HOOK_BUDGET_MS: '1500' };
-    const stop = (active) => JSON.parse(hook('stop', { hook_event_name: 'Stop', stop_hook_active: active }, busy).stdout || '{}');
+    const stop = (active) => JSON.parse(onShortBudget((busy) => hook('stop', { hook_event_name: 'Stop', stop_hook_active: active }, busy)).stdout || '{}');
     for (let i = 0; i < 3; i++) assert.equal(stop(i > 0).decision, 'block');
     const y = stop(true);
     assert.equal(y.decision, undefined, JSON.stringify(y));

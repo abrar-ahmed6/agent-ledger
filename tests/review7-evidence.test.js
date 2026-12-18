@@ -431,12 +431,14 @@ describe('WP-2 review round 7', { concurrency: true }, () => {
     const v = wl(['verify', 'R1', '--run']);
     assert.equal(v.code, 1, v.stdout);
     assert.match(v.stdout, /but no output line matched the check's --expect \/\^R16 marker ok\/\. It stays implemented\./);
-    // the marker first, then 5 KB more: it is outside the kept tail
-    fs.writeFileSync(path.join(repo, 'out.mjs'), `console.log('R16 marker ok api_key=abcd1234efgh5678ijkl');\n${filler}`);
+    // the marker in the middle of 200 lines: outside both the beginning and the end that are kept
+    const half = filler.replace('i < 200', 'i < 100');
+    fs.writeFileSync(path.join(repo, 'out.mjs'), `${half}console.log('R16 marker ok api_key=abcd1234efgh5678ijkl');\n${half}`);
     const ok = wl(['verify', 'R1', '--run']);
     assert.equal(ok.code, 0, ok.stdout);
     const run = reqOf(repo).evidence.at(-1).run;
     assert.deepEqual(run.expect, { pattern: '^R16 marker ok', matched: true, line: 'R16 marker ok api_key=«masked»' });
+    assert.match(run.out_tail, /bytes cut from the middle/);
     assert.doesNotMatch(run.out_tail, /R16 marker/);
     assert.doesNotMatch(fs.readFileSync(path.join(repo, '.git', 'agent-ledger', 'ledger.json'), 'utf8'), /abcd1234efgh5678ijkl/);
   });

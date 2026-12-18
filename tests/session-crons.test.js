@@ -90,7 +90,7 @@ test('Stop hook: a one-shot cron holds a wait until it fires', () => {
 
 test('Stop hook: the allow note lists the scheduled wakeup when the session leaves blocked work', () => {
   const h = onePart('999953');
-  h.cli('block', 'R1', 'the build machine is down');
+  h.cli('block', 'R1', 'the build machine is down', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun');
   const s = h.stop({ session_crons: [CRON] });
   assert.equal(s.decision, undefined, JSON.stringify(s));
   assert.match(s.systemMessage ?? '', /blocked: WP-1\/R1/);
@@ -101,7 +101,7 @@ test('Stop hook: the allow note lists the scheduled wakeup when the session leav
 
 test('Stop hook: the allow note says no wakeup is scheduled when session_crons is empty', () => {
   const h = onePart('999954');
-  h.cli('block', 'R1', 'the build machine is down');
+  h.cli('block', 'R1', 'the build machine is down', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun');
   const s = h.stop({ session_crons: [] });
   assert.equal(s.decision, undefined, JSON.stringify(s));
   assert.match(s.systemMessage ?? '', /blocked: WP-1\/R1/);
@@ -110,7 +110,7 @@ test('Stop hook: the allow note says no wakeup is scheduled when session_crons i
 
 test('Stop hook: the allow note says nothing about wakeups when the host sends no session_crons', () => {
   const h = onePart('999955');
-  h.cli('block', 'R1', 'the build machine is down');
+  h.cli('block', 'R1', 'the build machine is down', '--needs', 'the owner to fix it', '--tried', 'one retry, then a rerun');
   const s = h.stop();
   assert.equal(s.decision, undefined, JSON.stringify(s));
   assert.match(s.systemMessage ?? '', /blocked: WP-1\/R1/);
@@ -196,7 +196,7 @@ function wakeupAt(now, crons) {
   notePrompt(L, c(now - 3 * 60000));
   newPackage(L, c(now - 2 * 60000), { title: 'Crons' });
   addReq(L, c(now - 2 * 60000), 'WP-1', { text: 'part 1' });
-  blockReq(L, c(now - 60000), 'R1', 'the build machine is down');
+  blockReq(L, c(now - 60000), 'R1', 'the build machine is down', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const d = stopGate(L, c(now), { backgroundTasks: [], sessionCrons: crons });
   assert.equal(d.action, 'allow');
   assert.doesNotMatch(d.systemMessage, /next wakeup/);
@@ -295,7 +295,7 @@ test('stopGate: a stop let through with open items (the repeat guard) says wheth
 
 test('stopGate: malformed session_crons entries are shown as nothing rather than thrown on', () => {
   const L = ledger();
-  blockReq(L, ctx(at(2)), 'R1', 'the build machine is down');
+  blockReq(L, ctx(at(2)), 'R1', 'the build machine is down', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const d = stopGate(L, ctx(at(3)), { backgroundTasks: [], sessionCrons: [null, 'x', 7] });
   assert.equal(d.action, 'allow');
   assert.ok(d.systemMessage.includes(NONE), d.systemMessage);

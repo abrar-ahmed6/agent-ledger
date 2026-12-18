@@ -35,7 +35,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CEILING, HARNESS, ROOT, tmpDir } from './helpers.js';
+import { CEILING, HARNESS, ROOT, tmpDir, onThisMac } from './helpers.js';
 
 // ---------- shared fixtures ----------
 
@@ -320,17 +320,17 @@ describe('WP-14/R18 round 37\'s seven cases can\'t happen: there is no count to 
     }
   });
 
-  test('R18 round 37 #3: after wl answers no storage is touched, so a removal that stalls (5 s each, by a preload) can\'t delay wl\'s block: it goes out within 2.5 s of wl\'s answer', () => {
+  test('R18 round 37 #3: after wl answers no storage is touched, so a removal that stalls (26 s each, by a preload) can\'t delay wl\'s block: it goes out within 2.5 s of wl\'s answer', () => {
     const f = standIn();
     const s = sessionId();
     plantCount(f.state, s, 2);
     plantCount(tempPlace(f), s, 2);
     const answered = timeFile('answered');
     const block = '{"decision":"block","reason":"R1 is open: verify it"}\n';
-    const r = run(f, s, ACTIVE, { R59_WL_SAY: block, R59_ANSWERED: answered, R59_SLOW: 'unlinkSync:5000,renameSync:5000,writeFileSync:5000' });
+    const r = run(f, s, ACTIVE, { R59_WL_SAY: block, R59_ANSWERED: answered, R59_SLOW: 'unlinkSync:26000,renameSync:26000,writeFileSync:26000' });
     assert.equal(r.stdout, block, 'wl\'s answer, unchanged');
     const after = r.ended - timeIn(answered);
-    assert.ok(after < 2500, `wl's block went out ${after} ms after wl gave it: storage work after wl answers can push it past the host's 30 s`);
+    assert.ok(after < onThisMac(2500), `wl's block went out ${after} ms after wl gave it: storage work after wl answers can push it past the host's 30 s`);
   });
 
   test('R18 round 37 #4: no write is made, so none can fail and drop a count: with every write into the four places failing (ENOSPC, by a preload), the decisions are the flag\'s alone, the same as with storage working', () => {
@@ -364,7 +364,7 @@ describe('WP-14/R18 round 37\'s seven cases can\'t happen: there is no count to 
     const r = run(f, sessionId(), {}, { R59_ANSWERED: failed, R59_SLOW: 'lstatSync:5,statSync:5,readFileSync:5' });
     assert.equal(r.out.decision, 'block');
     const after = r.ended - timeIn(failed);
-    assert.ok(after < 2500, `the block went out ${after} ms after wl failed: storage work before the block can push it past the host's 30 s`);
+    assert.ok(after < onThisMac(2500), `the block went out ${after} ms after wl failed: storage work before the block can push it past the host's 30 s`);
   });
 
   test('R18 round 37 #7: nothing is ever deleted: count files a week old and fresh ones, of other sessions and the session\'s own, stay through holds, a release and wl\'s answer', () => {

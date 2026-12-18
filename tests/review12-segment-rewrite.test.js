@@ -11,7 +11,9 @@ import { emptyLedger } from '../lib/store.js';
 import { touchSession, short } from '../lib/model.js';
 import { sweepTranscript } from '../lib/sweep.js';
 import { stopGate } from '../lib/gate.js';
-import { tmpDir } from './helpers.js';
+import { asYoungAsAHook, tmpDir } from './helpers.js';
+
+asYoungAsAHook();
 
 const S = 'sess-r24-1111';
 

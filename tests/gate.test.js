@@ -125,7 +125,7 @@ test('real blocker does not loop', () => {
   assert.equal(d4.action, 'yield');
   assert.match(d4.systemMessage, /still open/);
   // recording the blocker releases the stop at once, and the owner is told
-  blockReq(L, ctx(S1, at(6)), 'R1', 'needs the App Store key the owner holds');
+  blockReq(L, ctx(S1, at(6)), 'R1', 'needs the App Store key the owner holds', { needs: 'the owner to fix it', tried: 'one retry, then a rerun' });
   const d5 = stop(L, { now: at(6) });
   assert.equal(d5.action, 'allow');
   assert.match(d5.systemMessage, /blocked: WP-1\/R1/);

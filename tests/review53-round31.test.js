@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { CEILING, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir } from './helpers.js';
+import { CEILING, git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, onShortBudget } from './helpers.js';
 import * as store from '../lib/store.js';
 import { addReq, newPackage, touchSession } from '../lib/model.js';
 import { consequentialState, gitTree } from '../lib/evidence.js';
@@ -462,10 +462,9 @@ function project() {
 /** A busy Stop of `h`'s session at the point the repeat guard lets it through (another wl holds the ledger's lock, a short hook budget; WP-15/R14: a git that never answers no longer does it: that Stop can't find the ledger, keeps no count and leaves no yield); only that one writes holds/yields.json. */
 function busyStopLetThrough(h) {
   const free = holdLedgerLock(h.p.dir);
-  const env = { WL_HOOK_BUDGET_MS: '1500' };
   try {
     for (let i = 0; i < 10; i++) {
-      const last = h.hook('stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), { env });
+      const last = onShortBudget((env) => h.hook('stop', stopInput(h.S, h.repo, { stop_hook_active: i > 0 }), { env }));
       assert.equal(last.code, 0, last.stderr);
       if (said(last)?.decision !== 'block') return last;
     }
@@ -541,7 +540,7 @@ describe('WP-14/R14 (b): strict confirmation needs a version stored in the file 
 
   test('R14 (b) the remembered answer: after the reader read a ledger with no version field, strict still refuses', () => {
     const p = ledgerOf({ 'ledger.json': '{"rev":1}' });
-    assert.equal(readLatest(p, { newer: true }).L.version, LEDGER_VERSION, 'the fixture: the reader supplies this wl\'s version');
+    assert.equal(readLatest(p, { newer: true }).L.version, LEDGER_VERSION - 1, 'the fixture: the reader supplies a version (the format before the block brief\'s, as no block here carries one)');
     assert.ok(strict(p), 'strict confirmation took the remembered, supplied version');
   });
 

@@ -17,7 +17,9 @@ import { reconcileSession } from '../lib/reconcile.js';
 import { setDeadline } from '../lib/budget.js';
 import { stopGate } from '../lib/gate.js';
 import * as evidence from '../lib/evidence.js';
-import { FIXTURES, confirmed, git, gitRepo, hostTranscript, runWl, tmpDir, typedEvent } from './helpers.js';
+import { FIXTURES, asYoungAsAHook, confirmed, git, gitRepo, hostTranscript, runWl, tmpDir, typedEvent } from './helpers.js';
+
+asYoungAsAHook();
 
 const ledgerOf = (repo) => JSON.parse(fs.readFileSync(path.join(repo, '.git', 'agent-ledger', 'ledger.json'), 'utf8'));
 const hookEnv = (pid) => ({ WL_FORCE_ATTENDED: '1', WL_CMD: 'wl', CLAUDE_PID: pid });

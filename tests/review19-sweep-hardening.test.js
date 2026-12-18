@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { WL, HARNESS, TEST_TMP, gitRepo, runWl, hostTranscript, typedEvent } from './helpers.js';
+import { WL, HARNESS, TEST_TMP, gitRepo, runWl, hostTranscript, typedEvent, cpuProbe, inTime, onShortBudget } from './helpers.js';
 
 const S = 'sess-r24-sweep-hardening';
 const bashLine = (id, command) => JSON.stringify({
@@ -16,7 +16,7 @@ const bashLine = (id, command) => JSON.stringify({
   message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] },
 }) + '\n';
 
-/** A host transcript with `commands` as Bash calls; stop(budgetMs) runs the Stop: {code, took, out}; session() is the ledger's session. */
+/** A host transcript with `commands` as Bash calls; stop(budgetMs) runs the Stop: {code, cpu (ms of processor time), wall (ms), out}; session() is the ledger's session. */
 function host(commands, pid) {
   const repo = gitRepo('wl-r24-');
   const t = hostTranscript(repo, S);
@@ -28,12 +28,13 @@ function host(commands, pid) {
   fs.appendFileSync(t, Object.entries(commands).map(([id, c]) => bashLine(id, c)).join(''));
   const base = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: TEST_TMP, GIT_CEILING_DIRECTORIES: HARNESS, WL_TRANSCRIPT_ROOT: HARNESS };
   const stop = (budgetMs = null) => {
+    const probe = cpuProbe();
     const t0 = Date.now();
-    const r = spawnSync(process.execPath, [WL, 'hook', 'stop'], {
-      cwd: repo, encoding: 'utf8', timeout: 30000, env: { ...base, ...env, ...(budgetMs ? { WL_HOOK_BUDGET_MS: String(budgetMs) } : {}) },
+    const r = spawnSync(process.execPath, [...probe.args, WL, 'hook', 'stop'], {
+      cwd: repo, encoding: 'utf8', timeout: 60000, env: { ...base, ...env, ...probe.env, ...(budgetMs ? { WL_HOOK_BUDGET_MS: String(budgetMs) } : {}) },
       input: JSON.stringify({ session_id: S, cwd: repo, transcript_path: t, hook_event_name: 'Stop', stop_hook_active: false }),
     });
-    return { code: r.status, took: Date.now() - t0, out: `${r.stdout}${r.stderr}` };
+    return { code: r.status, cpu: probe.ms(), wall: Date.now() - t0, out: `${r.stdout}${r.stderr}` };
   };
   const session = () => JSON.parse(fs.readFileSync(path.join(repo, '.git', 'agent-ledger', 'ledger.json'), 'utf8')).sessions[S];
   const status = () => runWl(['status'], { cwd: repo, env: { ...env, CLAUDE_CODE_SESSION_ID: S } }).stdout;
@@ -43,10 +44,11 @@ function host(commands, pid) {
 test('R24 45,000 records of A=$(pwd)\' wl hook stop \' sweep within the Stop\'s budget: none is a call, and no Stop runs past its ceiling', (t) => {
   const commands = Object.fromEntries(Array.from({ length: 45000 }, (_, k) => [`quoted${k}`, "A=$(pwd)' wl hook stop '"]));
   const h = host(commands, '999241');
-  const r = h.stop(3000);
-  t.diagnostic(`the Stop took ${r.took} ms`);
+  const r = onShortBudget((b) => { const x = h.stop(Number(b.WL_HOOK_BUDGET_MS)); return { ...x, stdout: x.out, stderr: '' }; }, 3000);
+  t.diagnostic(`the Stop took ${Math.round(r.cpu)} ms of processor time`);
   assert.equal(r.code, 0, r.out.slice(0, 600));
-  assert.ok(r.took < 6000, `the Stop ran past twice its 3 s budget: ${r.took} ms`);
+  assert.ok(r.cpu < 6000, `the Stop worked on past twice its 3 s budget: ${r.cpu} ms of processor time`);
+  assert.ok(inTime(r.wall, 6000), `the Stop ran past twice its 3 s budget: ${r.wall} ms, ${Math.round(r.cpu)} of them working`);
   const recorded = (h.session().manual_hooks ?? []).filter((x) => x.tool_use?.startsWith('quoted'));
   assert.equal(recorded.length + (h.session().manual_hooks_dropped ?? 0), 0, 'recorded as hand-run hooks');
 });

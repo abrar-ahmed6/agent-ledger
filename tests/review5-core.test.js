@@ -14,7 +14,7 @@ import { recordAnswers } from '../lib/answers.js';
 import { sweepTranscript } from '../lib/sweep.js';
 import { collectItems, stopGate } from '../lib/gate.js';
 import { statusText } from '../lib/render.js';
-import { confirmed, gitRepo, runWl, hostTranscript, typedEvent, tmpDir } from './helpers.js';
+import { confirmed, gitRepo, runWl, hostTranscript, typedEvent, tmpDir, onShortBudget } from './helpers.js';
 
 const S1 = 'sess-r5-1111';
 const T0 = Date.parse('2026-11-29T12:00:00Z');
@@ -246,7 +246,7 @@ test('R5 unread: a Stop whose host names another readable transcript holds until
 // ---------- P1-2: a Stop that can't use the ledger holds, through the same repeat guard ----------
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(pred, what, ms = 10000) {
+async function waitFor(pred, what, ms = 60000) {
   const end = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
@@ -255,23 +255,23 @@ async function waitFor(pred, what, ms = 10000) {
 }
 
 test('R5 holds: a Stop that gets no ledger lock in its budget holds ("ledger busy; stop again"), through the repeat guard', async () => {
-  const { repo, owner, stop } = hostRepo({ pid: '999954' });
+  const { repo, owner, hook, t } = hostRepo({ pid: '999954' });
   owner('Build the importer.');
   const p = ledgerPaths(path.join(repo, '.git', 'agent-ledger'));
   // another wl holds the ledger for a while
   const store = new URL('../lib/store.js', import.meta.url).href;
   const holder = spawn(process.execPath, ['--input-type=module', '-e',
-    `const { update, ledgerPaths } = await import(${JSON.stringify(store)}); update(ledgerPaths(${JSON.stringify(p.dir)}), () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000); });`]);
+    `const { update, ledgerPaths } = await import(${JSON.stringify(store)}); update(ledgerPaths(${JSON.stringify(p.dir)}), () => { for (let i = 0; i < 600 && process.ppid === ${process.pid}; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); });`]);
   try {
     await waitFor(() => fs.existsSync(p.lock), 'the other writer to take the lock');
-    const busy = { WL_HOOK_BUDGET_MS: '1500' };
-    const b1 = stop({}, busy);
+    const stop = (active = false) => JSON.parse(onShortBudget((busy) => hook('stop', { hook_event_name: 'Stop', stop_hook_active: active }, S1, t, busy)).stdout || '{}');
+    const b1 = stop();
     assert.equal(b1.decision, 'block', JSON.stringify(b1));
     assert.match(b1.reason, /ledger busy.*stop again/);
     assert.doesNotMatch(JSON.stringify(b1), /Ledger capture failed/);
-    assert.equal(stop({ stop_hook_active: true }, busy).decision, 'block');
-    assert.equal(stop({ stop_hook_active: true }, busy).decision, 'block');
-    const y = stop({ stop_hook_active: true }, busy); // unchanged three times: the repeat guard lets it through, visibly
+    assert.equal(stop(true).decision, 'block');
+    assert.equal(stop(true).decision, 'block');
+    const y = stop(true); // unchanged three times: the repeat guard lets it through, visibly
     assert.equal(y.decision, undefined, JSON.stringify(y));
     assert.match(y.systemMessage ?? '', /ledger busy.*blocked 3 times with no change/);
   } finally {

@@ -49,7 +49,7 @@ async function sessionStartTimedOnYieldsReread(during) {
   // those: its key is in the ledger, as the session start that first showed it left it
   update(p, (L) => { L.yields_taken = [`${KEPT.at}|${KEPT.session}|${KEPT.items}`]; });
   const was = headOf(p.file);
-  assert.equal(was.version, LEDGER_VERSION);
+  assert.equal(was.version, LEDGER_VERSION - 1);
   const yields = path.join(p.dir, 'holds', 'yields.json');
   fs.mkdirSync(path.dirname(yields), { recursive: true, mode: 0o700 });
   assert.equal(spawnSync('mkfifo', [yields]).status, 0, 'the fixture: mkfifo');
@@ -81,7 +81,7 @@ describe('WP-14/R11 (a): the session start confirms the format after its second 
   test(`R11 (a) the reproduction: format ${NEXT} is published while the session start reads holds/yields.json again: the file is not rewritten`, async () => {
     // as a commit does: the next revision, then ledger.json, each renamed into place
     const { p, yields, rev } = await sessionStartTimedOnYieldsReread(({ p: q, rev: n, tmp }) => [
-      `sed -e 's/^  "version": ${LEDGER_VERSION},$/  "version": ${NEXT},/' -e 's/^  "rev": ${n},$/  "rev": ${n + 1},/' "${q.file}" > "${tmp}.src"`,
+      `sed -e 's/^  "version": ${LEDGER_VERSION - 1},$/  "version": ${NEXT},/' -e 's/^  "rev": ${n},$/  "rev": ${n + 1},/' "${q.file}" > "${tmp}.src"`,
       `cp "${tmp}.src" "${tmp}" && mv "${tmp}" "${revPath(q, n + 1)}"`,
       `mv "${tmp}.src" "${q.file}"`,
     ]);
@@ -92,7 +92,7 @@ describe('WP-14/R11 (a): the session start confirms the format after its second 
 
   test('R11 (a) control: the same timing with nothing published: the file is rewritten without the yield taken, keeping the one a Stop added meanwhile', async () => {
     const { p, yields, rev } = await sessionStartTimedOnYieldsReread(() => []);
-    assert.deepEqual(headOf(p.file), { version: LEDGER_VERSION, rev }, 'the fixture: the ledger is as the session start committed it');
+    assert.deepEqual(headOf(p.file), { version: LEDGER_VERSION - 1, rev }, 'the fixture: the ledger is as the session start committed it');
     assert.ok(fs.lstatSync(yields).isFile(), 'holds/yields.json was not rewritten');
     assert.deepEqual(JSON.parse(fs.readFileSync(yields, 'utf8')), [LATER]);
   });
@@ -152,7 +152,7 @@ function recovery({ outcome, peek }) {
   }
   assert.ok(armed, 'the fixture: the update recovered the stale lock');
   assert.ok(raised.full.length > 0, 'the fixture: the full read failed with EIO');
-  assert.equal(headOf(p.file).version, LEDGER_VERSION, 'the fixture: the ledger is in this wl\'s own format');
+  assert.equal(headOf(p.file).version, LEDGER_VERSION - 1, 'the fixture: the ledger is in this wl\'s own format');
   return { before, after: logOf(p), err, raised };
 }
 const NOTE = /\[lock\] broke a stale lock \(no holder recorded; holder unknown\)/g;

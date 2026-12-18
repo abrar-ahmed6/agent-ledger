@@ -25,7 +25,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir } from './helpers.js';
+import { git, gitRepo, holdLedgerLock, hostTranscript, runWl, tmpDir, onShortBudget } from './helpers.js';
 import { ledgerPaths, readLedger, readMetrics, resolveLedgerDir, LEDGER_VERSION } from '../lib/store.js';
 
 const S = '45454545-dddd-4ddd-8ddd-000000000045';
@@ -188,7 +188,7 @@ describe('WP-14/R9: no hook writes beside a ledger the reader resolves as a newe
     const mine = fs.readFileSync(h.p.file);
     assert.equal(h.hook('session-start', { hook_event_name: 'SessionStart', source: 'resume' }).code, 0);
     const next = revFileOf(h.p, was.rev + 1);
-    assert.deepEqual(headOf(next), { version: LEDGER_VERSION, rev: was.rev + 1 }, 'the fixture: a commit published the next revision');
+    assert.deepEqual(headOf(next), { version: LEDGER_VERSION - 1, rev: was.rev + 1 }, 'the fixture: a commit published the next revision');
     fs.writeFileSync(h.p.file, mine);
     assert.deepEqual(headOf(h.p.file), was);
     assert.equal(readLedger(h.p).rev, was.rev + 1, 'the fixture: the reader rolls forward to the revision file');
@@ -262,7 +262,7 @@ describe('WP-14/R9: no hook writes beside a ledger the reader resolves as a newe
     assert.notEqual(twice, raw, 'the fixture changes the file');
     assert.ok(twice.lastIndexOf('"version"') > 256, 'the fixture: the second version is past the first 256 bytes');
     fs.writeFileSync(h.p.file, twice);
-    assert.equal(Number(HEADER.exec(twice)[2]), LEDGER_VERSION, 'the fixture: the header still says this wl\'s format');
+    assert.equal(Number(HEADER.exec(twice)[2]), LEDGER_VERSION - 1, 'the fixture: the header still says this wl\'s format');
     refusedByReader(h.p, 'a format the header does not show');
     // a lock with no readable holder, older than the stale limit
     fs.mkdirSync(h.p.lock, { recursive: true });
@@ -302,8 +302,7 @@ describe('WP-14/R9: no hook writes beside a ledger the reader resolves as a newe
     // the ledger can't be used in time: another wl holds its lock, and the hook budget is short
     // (WP-15/R14: a git that never answers no longer does it. That Stop can't find the ledger, and writes nothing)
     const free = holdLedgerLock(h.p.dir);
-    const hang = { env: { WL_HOOK_BUDGET_MS: '1500', WL_FORCE_ATTENDED: '', CLAUDE_CODE_SESSION_ATTENDED: '1' } };
-    const stop = (active) => h.hook('stop', { hook_event_name: 'Stop', stop_hook_active: active }, hang);
+    const stop = (active) => onShortBudget((busy) => h.hook('stop', { hook_event_name: 'Stop', stop_hook_active: active }, { env: { ...busy, WL_FORCE_ATTENDED: '', CLAUDE_CODE_SESSION_ATTENDED: '1' } }));
     const first = stop(false);
     assert.equal(first.code, 0, first.stderr);
     assert.equal(JSON.parse(first.stdout).decision, 'block', first.stdout);

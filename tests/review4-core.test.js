@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { emptyLedger, update, ledgerPaths, resolveLedgerDir, LEDGER_VERSION } from '../lib/store.js';
 import {
   addAsk, newPackage, addReq, deferReq, cancelReq, pausePkg, sortAsk, touchSession, lineageTransfer, waitReq, iso,
@@ -14,7 +15,7 @@ import { recordAnswers } from '../lib/answers.js';
 import { sweepTranscript } from '../lib/sweep.js';
 import { stopGate } from '../lib/gate.js';
 import { outsideText } from '../lib/cli.js';
-import { confirmed, gitRepo, runWl, hostTranscript, typedEvent, unmarkedDir, tmpDir } from './helpers.js';
+import { confirmed, gitRepo, runWl, hostTranscript, typedEvent, unmarkedDir, tmpDir, ROOT } from './helpers.js';
 
 const S1 = 'sess-r4-1111';
 const T0 = Date.parse('2026-11-29T09:00:00Z');
@@ -454,13 +455,14 @@ test('R4 follow-up: out of time at first contact, no cursor is made; out of time
   fs.writeFileSync(f, fillerLines(19000)); // ~20 MB: more than one check covers with no time left
   const sw = sweepTranscript(L, at(0), { file: f, deadline: Date.now() });
   assert.deepEqual([sw.pending, sw.unchecked, L.sweep[f]], [true, true, undefined]);
-  // end to end: the cursor passes 20 MB; then a Stop with less budget than the reserve can't check
+  // end to end: the cursor passes 20 MB; then a Stop with less time left than the reserve (1 s of its 7) can't check
   // all of it again: it checks what it can, reads on (WP-1/R18, round 8), and holds instead of
   // failing open; wl sweep checks the rest
   fs.appendFileSync(t, fillerLines(19000));
   stop();
   fs.appendFileSync(t, queuedLine('Also export the rows as CSV.', S1));
-  const tight = runWl(['hook', 'stop'], { cwd: repo, env: { WL_FORCE_ATTENDED: '1', WL_CMD: 'wl', CLAUDE_PID: '999972', WL_HOOK_BUDGET_MS: '1000' }, input: JSON.stringify({ session_id: S1, cwd: repo, transcript_path: t, hook_event_name: 'Stop', stop_hook_active: false }) });
+  const late = { NODE_OPTIONS: `--import "${pathToFileURL(path.join(ROOT, 'tests', 'late-clock.js')).href}"`, WL_TEST_LATE_FILE: t, WL_TEST_LATE_MS: '6000' };
+  const tight = runWl(['hook', 'stop'], { cwd: repo, env: { WL_FORCE_ATTENDED: '1', WL_CMD: 'wl', CLAUDE_PID: '999972', ...late }, input: JSON.stringify({ session_id: S1, cwd: repo, transcript_path: t, hook_event_name: 'Stop', stop_hook_active: false }) });
   const held = JSON.parse(tight.stdout || '{}');
   assert.equal(held.decision, 'block', tight.stdout);
   assert.match(held.reason, /not read to its end.*→ wl sweep/s);

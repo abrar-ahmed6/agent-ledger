@@ -229,7 +229,7 @@ const deny = (r, dir) => {
   assert.ok(o.hookSpecificOutput.permissionDecisionReason.includes(dir), o.hookSpecificOutput.permissionDecisionReason);
 };
 
-test('PreToolUse: denies an Edit, Write or NotebookEdit inside the ledger folder, and says nothing for a path anywhere else', () => {
+test('PreToolUse: denies an Edit, Write or NotebookEdit inside the ledger folder, and says nothing for a path anywhere else (persistence paths: tests/persistence-paths.test.js)', () => {
   const h = project();
   h.start();
   const pre = (tool, input, opts) => h.hook('pre-tool-use', { hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 'toolu_30' }, opts);
@@ -258,7 +258,7 @@ test('PreToolUse: denies an Edit, Write or NotebookEdit inside the ledger folder
     ['Write', { file_path: path.join(h.repo, 'lib', 'new.js'), content: '' }],
     ['Write', { file_path: path.join(h.repo, '.git', 'agent-ledger.md'), content: '' }], // a name that only starts like it
     ['Write', { file_path: path.join(h.repo, 'docs', 'agent-ledger', 'notes.md'), content: '' }], // a folder of that name that is no ledger
-    ['Write', { file_path: path.join(h.repo, '.git', 'config'), content: '' }],
+    ['Write', { file_path: path.join(h.repo, '.git', 'info', 'exclude'), content: '' }],
     ['NotebookEdit', { notebook_path: path.join(h.repo, 'a.ipynb'), new_source: '' }],
     ['Read', { file_path: h.p.file }], // reading the ledger is fine
     ['Bash', { command: `cat ${h.p.file}` }], // no rule on commands (WP-8/R12 waits on the owner)
